@@ -1,4 +1,4 @@
-/// Text fields → `WirexWalletQuote`: the Checkout tab's only real parsing, pinned by
+/// Text fields → `WirexWalletQuote`: the Checkout screen's only real parsing, pinned by
 /// `test/quote_fields_test.dart`.
 ///
 /// Amounts stay STRINGS on purpose: `WirexWalletMoney.amount` is passed to the frame as the host

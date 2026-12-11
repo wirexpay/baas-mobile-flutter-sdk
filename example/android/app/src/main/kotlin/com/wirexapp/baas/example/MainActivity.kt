@@ -10,18 +10,14 @@ import io.flutter.plugin.common.MethodChannel
 class MainActivity : FlutterActivity() {
     override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
         super.configureFlutterEngine(flutterEngine)
-        // The Config tab's diagnostic log: the system share sheet, this process's own logcat (where
+        // The Config screen's diagnostic log: the system share sheet, this process's own logcat (where
         // the native SDK writes its diagnostics) and the app's identity for the log header.
         MethodChannel(flutterEngine.dartExecutor.binaryMessenger, "wirex.example/diagnostics")
             .setMethodCallHandler { call, result ->
                 when (call.method) {
                     "share" -> {
                         val text = call.argument<String>("text") ?: ""
-                        val send = Intent(Intent.ACTION_SEND)
-                            .setType("text/plain")
-                            .putExtra(Intent.EXTRA_SUBJECT, "Wirex Mobile SDK example — diagnostic log")
-                            .putExtra(Intent.EXTRA_TEXT, text)
-                        startActivity(Intent.createChooser(send, "Share diagnostic log"))
+                        DiagLogFile.share(this, text, "android-flutter")
                         result.success(null)
                     }
                     "nativeLog" -> result.success(ownLogcat())
@@ -58,5 +54,26 @@ class MainActivity : FlutterActivity() {
         "(${kept.size} SDK / error lines of ${lines.size})\n" + kept.joinToString("\n")
     } catch (e: Exception) {
         "logcat unavailable: ${e.javaClass.simpleName}: ${e.message}"
+    }
+}
+
+/** The log as a `.txt` file in the cache, handed to the share sheet through the app's FileProvider. A long text
+ *  as EXTRA_TEXT breaks the share (the binder limit is about 1 MB), and a log can be large. */
+object DiagLogFile {
+    fun share(context: android.content.Context, text: String, stack: String) {
+        val dir = java.io.File(context.cacheDir, "diag").apply { mkdirs() }
+        val stamp = java.text.SimpleDateFormat("yyyy-MM-dd'T'HH-mm-ss", java.util.Locale.US).format(java.util.Date())
+        val file = java.io.File(dir, "wirex-$stack-log-$stamp.txt").apply { writeText(text) }
+        val uri = androidx.core.content.FileProvider.getUriForFile(context, "${context.packageName}.diaglog", file)
+        val send = android.content.Intent(android.content.Intent.ACTION_SEND).apply {
+            type = "text/plain"
+            putExtra(android.content.Intent.EXTRA_SUBJECT, "Wirex SDK example — diagnostic log")
+            putExtra(android.content.Intent.EXTRA_STREAM, uri)
+            clipData = android.content.ClipData.newRawUri(file.name, uri)
+            addFlags(android.content.Intent.FLAG_GRANT_READ_URI_PERMISSION)
+        }
+        val chooser = android.content.Intent.createChooser(send, "Share diagnostic log")
+        if (context !is android.app.Activity) chooser.addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK)
+        context.startActivity(chooser)
     }
 }

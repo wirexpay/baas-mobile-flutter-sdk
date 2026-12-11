@@ -1,4 +1,4 @@
-/// How this example chooses an environment: the NAME selected on the Config tab (`test` /
+/// How this example chooses an environment: the NAME selected on the Config screen (`test` /
 /// `production`), resolved by the native SDK against its own build. Never a URL — an unknown or
 /// unbuilt name is an error, never a fallback, and every failure here is RENDERED with a reason.
 library;
@@ -24,9 +24,9 @@ final class ExampleBootstrapFailed extends ExampleBootstrap {
   final String reason;
 }
 
-/// Resolves the environment name from the Config tab.
+/// Resolves the environment name from the Config screen.
 Future<ExampleBootstrap> bootstrap({required WirexWalletAvailabilityCache cache}) async {
-  // The NAME selected on the Config tab (`test` / `production`), never a URL.
+  // The NAME selected on the Config screen (`test` / `production`), never a URL.
   final String name = LiveConfig.instance.environment;
 
   // The native SDK refuses a name rather than falling back; the example renders the refusal instead

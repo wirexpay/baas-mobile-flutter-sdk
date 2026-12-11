@@ -10,19 +10,21 @@ import 'appearance_screen.dart';
 import 'checkout_screen.dart';
 import 'collect_screen.dart';
 import 'config_screen.dart';
+import 'crypto_screen.dart';
 import 'diag_log.dart';
 import 'example_config.dart';
 import 'live_config.dart';
 import 'memory_cache.dart';
 import 'threeds_screen.dart';
+import 'trade_screen.dart';
 
 void main() {
   WidgetsFlutterBinding.ensureInitialized();
-  // Draw behind the system bars and let the framework report their insets, so the bottom
-  // NavigationBar sits above the gesture pill / 3-button navigation bar rather than under it.
+  // Draw behind the system bars and let the framework report their insets, so the bottom of each
+  // screen sits above the gesture pill / 3-button navigation bar rather than under it.
   // Edge-to-edge is the default from Android 15 (targetSdk 35+); this requests it on every version.
   SystemChrome.setEnabledSystemUIMode(SystemUiMode.edgeToEdge);
-  // The diagnostic log (Config tab, bottom): lifecycle, keyboard, every tap, every SDK event, every
+  // The diagnostic log (Config screen, bottom): lifecycle, keyboard, every tap, every SDK event, every
   // deep link and why it was or was not applied. Shared with a bug report; never a value.
   DiagLog.instance.header.addAll(<String, String>{
     'stack': 'Flutter',
@@ -39,8 +41,8 @@ void main() {
   runApp(const ExampleApp());
 }
 
-/// The SDK version this example was built against (pubspec.lock). Shown in the diagnostic log's header.
-const String sdkVersion = '0.3.15';
+/// The SDK version this example was built against. Shown in the diagnostic log's header.
+const String sdkVersion = '0.4.7';
 
 /// What a partner application has to implement.
 ///
@@ -97,28 +99,49 @@ class ExampleApp extends StatelessWidget {
     // background. A matching darkTheme keeps both on the OS theme (themeMode defaults to system).
     theme: ThemeData(colorSchemeSeed: const Color(0xFF7C3AED)),
     darkTheme: ThemeData(colorSchemeSeed: const Color(0xFF7C3AED), brightness: Brightness.dark),
-    home: const _Tabs(),
+    home: const _Home(),
   );
 }
 
-/// One tab per package, plus appearance.
+/// A list of the eight screens, one per package plus Config, Appearance, Trade and Crypto. A tap on a row
+/// opens that screen; the back arrow and the system Back return to the list.
 ///
-/// Reveal DISPLAYS a card the user owns; collect CAPTURES one they type; 3DS presents a step-up.
-/// No package imports another, and this example takes all three only because it demonstrates them.
-class _Tabs extends StatefulWidget {
-  const _Tabs();
+/// A list, not a bottom bar: eight destinations do not fit across a phone. Reveal DISPLAYS a card the user
+/// owns; collect CAPTURES one they type; 3DS presents a step-up. No package imports another, and this
+/// example takes all three only because it demonstrates them.
+class _Home extends StatefulWidget {
+  const _Home();
 
   @override
-  State<_Tabs> createState() => _TabsState();
+  State<_Home> createState() => _HomeState();
 }
 
-class _TabsState extends State<_Tabs> {
-  static const List<String> _tabNames = <String>['Config', 'Reveal', 'Collect', '3DS', 'Wallet', 'Appearance'];
-  int _index = 0;
+class _HomeState extends State<_Home> {
+  /// The screens, in the order of the stack below. The list shows them in [_groups].
+  static const List<String> _screenNames = <String>['Config', 'Reveal', 'Collect', '3DS', 'Wallet', 'Trade', 'Crypto', 'Appearance'];
+
+  /// The list's groups: a title, then each screen's index in [_screenNames], its icon and what it shows.
+  static const List<(String, List<(int, IconData, String)>)> _groups = <(String, List<(int, IconData, String)>)>[
+    ('Setup', <(int, IconData, String)>[(0, Icons.tune, 'Environment, bearer, owner key, seed link')]),
+    ('Cards', <(int, IconData, String)>[
+      (1, Icons.credit_card, 'Card details in protected rows'),
+      (2, Icons.keyboard, "A card typed into the SDK's form"),
+      (3, Icons.verified_user, 'A 3-D Secure step-up'),
+      (4, Icons.account_balance_wallet, 'Top-up through the hosted checkout'),
+      (7, Icons.palette, 'Colors and fonts of Reveal and Collect'),
+    ]),
+    ('Trade and Crypto', <(int, IconData, String)>[
+      (5, Icons.candlestick_chart, 'Account, catalog, quote, trade, orders'),
+      (6, Icons.currency_exchange, 'Balances, sends, deposit addresses'),
+    ]),
+  ];
+
+  /// The open screen's index in [_screenNames]; null shows the list.
+  int? _index;
   bool _collectConfigured = false;
 
   // Wallet is bootstrapped async (it reads its environment name from wirex-wallet-sdk.json and the
-  // native SDK resolves it). Until then the Wallet tab shows its status; on failure, the reason.
+  // native SDK resolves it). Until then the Wallet screen shows its status; on failure, the reason.
   final MemoryAvailabilityCache _walletCache = MemoryAvailabilityCache();
   WirexWalletConfig? _walletConfig;
   String? _walletError;
@@ -126,17 +149,17 @@ class _TabsState extends State<_Tabs> {
   @override
   void initState() {
     super.initState();
-    // Appearance is a tab of its own and applies to BOTH surfaces, so the container listens once and
+    // Appearance is a screen of its own and applies to BOTH surfaces, so the container listens once and
     // rebuilds them together. The native examples post a notification for the same reason.
     LiveConfig.instance.addListener(_restyle);
-    // A value typed on the Config tab: reconfigure collect so the fresh environment / chainId /
+    // A value typed on the Config screen: reconfigure collect so the fresh environment / chainId /
     // bearer take effect. Reveal and 3DS observe the same revision for themselves.
     LiveConfig.instance.credentialsRevision.addListener(_onCredentialsChanged);
-    // A `wirexqa://seed?d=<base64url(JSON)>` deep link prefills the Config, so a partner or QA can arm
-    // a device without typing — ANY parameter, the bearer and action token included. The payload is one
+    // A `wirexqa://seed?d=<base64url(JSON)>` deep link prefills the Config, so a test device is set up
+    // without typing — any parameter but `ownerKey`, the bearer included. The payload is one
     // base64 param (no `&`/`+` to mangle). A real integration mints these from its own auth and the
-    // user's wallet; nothing is compiled into the binary (there are no secret `--dart-define`s). The
-    // Config tab has a field for the same link, for a device where opening it is awkward.
+    // user's wallet; nothing is compiled into the binary. The
+    // Config screen has a field for the same link, for a device where opening it is awkward.
     final AppLinks links = AppLinks();
     links.getInitialLink().then((Uri? uri) {
       if (uri == null) {
@@ -168,13 +191,14 @@ class _TabsState extends State<_Tabs> {
     final SeedLinkOutcome outcome = LiveConfig.instance.applySeedLinkDetailed(uri);
     DiagLog.instance.link(outcome.isApplied
         ? 'applied ${outcome.keys.length} values: ${outcome.keys.join(',')}'
+            '${outcome.skipped.isEmpty ? '' : ' skipped: ${outcome.skipped.join(',')}'}'
         : 'rejected: ${outcome.reason}');
   }
 
   String _collectConfigKey = '';
   String _walletEnvironment = '';
 
-  /// A value typed on the Config tab. Collect is reconfigured only when the environment or chain id
+  /// A value typed on the Config screen. Collect is reconfigured only when the environment or chain id
   /// changed: the bearer is read per call, and a reconfigure would clear a half-typed card. The
   /// wallet is re-bootstrapped only when the environment changed.
   void _onCredentialsChanged() {
@@ -213,9 +237,9 @@ class _TabsState extends State<_Tabs> {
     setState(() {});
   }
 
-  /// The Wallet tab: the hosted Apple Pay / Google Pay checkout once the environment resolves, or the
+  /// The Wallet screen: the hosted Apple Pay / Google Pay checkout once the environment resolves, or the
   /// reason it could not (rendered, never a spinner forever).
-  Widget _walletTab() {
+  Widget _walletScreen() {
     final config = _walletConfig;
     if (config != null) return CheckoutScreen(key: ValueKey<String>(config.environment.name), config: config);
     return Padding(
@@ -250,51 +274,77 @@ class _TabsState extends State<_Tabs> {
     }
   }
 
-  @override
-  Widget build(BuildContext context) => Scaffold(
-    appBar: AppBar(
-      title: Text(switch (_index) {
-        0 => 'Config — Flutter',
-        1 => 'Reveal — Flutter',
-        2 => 'Collect — Flutter',
-        3 => '3DS — Flutter',
-        4 => 'Wallet — Flutter',
-        _ => 'Appearance — Flutter',
-      }),
-    ),
-    // The reveal / collect / 3DS surfaces apply screen-capture protection (`FLAG_SECURE`) at the
-    // WINDOW level while their native view is attached. In an `IndexedStack` every child stays in the
-    // tree, so a reveal row attached on an off-screen tab secured the WHOLE window — Config and every
-    // other tab then captured black too. Keeping those three surfaces in the tree ONLY while their tab
-    // is selected scopes the protection to the tab the user is actually on. Config / Wallet / Appearance
-    // carry no protected view, so they stay mounted to preserve their state.
-    body: IndexedStack(
-      index: _index,
+  /// Opens a screen, or the list for null. A keyboard left open by a field would cover the next screen.
+  void _open(int? index) {
+    FocusManager.instance.primaryFocus?.unfocus();
+    DiagLog.instance.app('screen: ${index == null ? 'list' : _screenNames[index]}');
+    setState(() => _index = index);
+  }
+
+  Widget _list(BuildContext context) {
+    final ThemeData theme = Theme.of(context);
+    return ListView(
+      padding: const EdgeInsets.only(bottom: 24),
       children: <Widget>[
-        const ConfigScreen(),
-        _index == 1 ? RevealScreen() : const SizedBox.shrink(),
-        _index == 2 ? CollectScreen(configured: _collectConfigured) : const SizedBox.shrink(),
-        _index == 3 ? ThreeDSScreen() : const SizedBox.shrink(),
-        _walletTab(),
-        AppearanceScreen(),
+        for (final (String title, List<(int, IconData, String)> rows) in _groups) ...<Widget>[
+          Padding(
+            padding: const EdgeInsets.fromLTRB(16, 16, 16, 4),
+            child: Text(title, style: theme.textTheme.titleSmall?.copyWith(color: theme.colorScheme.primary)),
+          ),
+          for (final (int index, IconData icon, String detail) in rows)
+            ListTile(
+              leading: Icon(icon),
+              title: Text(_screenNames[index]),
+              subtitle: Text(detail),
+              trailing: const Icon(Icons.chevron_right),
+              onTap: () => _open(index),
+            ),
+        ],
       ],
-    ),
-    bottomNavigationBar: NavigationBar(
-      selectedIndex: _index,
-      onDestinationSelected: (int index) {
-        DiagLog.instance.app('tab switched: ${_tabNames[index]}');
-        setState(() => _index = index);
+    );
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final int? index = _index;
+    // On a screen, the system Back returns to the list instead of leaving the app.
+    return PopScope(
+      canPop: index == null,
+      onPopInvokedWithResult: (bool didPop, Object? result) {
+        if (!didPop) _open(null);
       },
-      destinations: const <NavigationDestination>[
-        NavigationDestination(icon: Icon(Icons.tune), label: 'Config'),
-        NavigationDestination(icon: Icon(Icons.credit_card), label: 'Reveal'),
-        NavigationDestination(icon: Icon(Icons.keyboard), label: 'Collect'),
-        NavigationDestination(icon: Icon(Icons.verified_user), label: '3DS'),
-        NavigationDestination(icon: Icon(Icons.account_balance_wallet), label: 'Wallet'),
-        NavigationDestination(icon: Icon(Icons.palette), label: 'Appearance'),
-      ],
-    ),
-  );
+      child: Scaffold(
+        appBar: AppBar(
+          leading: index == null ? null : BackButton(onPressed: () => _open(null)),
+          title: Text(index == null ? 'Wirex SDK — Flutter' : '${_screenNames[index]} — Flutter'),
+        ),
+        // The reveal / collect / 3DS surfaces apply screen-capture protection (`FLAG_SECURE`) at the
+        // WINDOW level while their native view is attached. In an `IndexedStack` every child stays in the
+        // tree, so a reveal row attached on a hidden screen secured the WHOLE window — Config and every
+        // other screen then captured black too. Keeping those three surfaces in the tree ONLY while their
+        // screen is open scopes the protection to the screen the user is actually on. The other screens
+        // carry no protected view, so they stay mounted and keep their state after a return to the list.
+        // SafeArea keeps the bottom of each screen above the system's navigation bar.
+        body: SafeArea(
+          top: false,
+          child: IndexedStack(
+            index: index ?? _screenNames.length,
+            children: <Widget>[
+              ConfigScreen(isShown: index == _screenNames.indexOf('Config')),
+              index == 1 ? RevealScreen() : const SizedBox.shrink(),
+              index == 2 ? CollectScreen(configured: _collectConfigured) : const SizedBox.shrink(),
+              index == 3 ? ThreeDSScreen() : const SizedBox.shrink(),
+              _walletScreen(),
+              TradeScreen(isShown: index == _screenNames.indexOf('Trade')),
+              const CryptoScreen(),
+              AppearanceScreen(),
+              _list(context),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
 }
 
 class RevealScreen extends StatefulWidget {
@@ -336,7 +386,7 @@ class _RevealScreenState extends State<RevealScreen> {
   ///
   /// A single flag made every row share one fate: when one row masked itself, its `onMaskedChange`
   /// flipped the flag and the prop masked the other three, which nothing had happened to. Coming
-  /// back to the tab, the flag was still true, so a second Reveal was needed for rows that had never
+  /// back to the screen, the flag was still true, so a second Reveal was needed for rows that had never
   /// been refused. The React Native example carried the same defect and was split the same way.
   final Map<WirexRevealField, bool> _maskedByField = <WirexRevealField, bool>{};
 
@@ -374,7 +424,7 @@ class _RevealScreenState extends State<RevealScreen> {
   bool _configuring = false;
   String? _configureError;
   /// The testMode + chain id the SDK was last configured with. Both are read at CONFIGURE time, so a
-  /// chain id typed on the Config tab after this screen appeared must reconfigure, not just rebuild
+  /// chain id typed on the Config screen after this screen appeared must reconfigure, not just rebuild
   /// the session.
   String _lastConfigKey = '';
   bool _protectionActive = false;
@@ -386,7 +436,7 @@ class _RevealScreenState extends State<RevealScreen> {
   @override
   void initState() {
     super.initState();
-    // A value typed on the Config tab: rebuild the session only if the card it captured changed.
+    // A value typed on the Config screen: rebuild the session only if the card it captured changed.
     LiveConfig.instance.credentialsRevision.addListener(_onCredentialsChanged);
     _configure();
   }
@@ -440,7 +490,7 @@ class _RevealScreenState extends State<RevealScreen> {
             ),
           const SizedBox(height: 8),
           const Text(
-            'Set the Chain ID (and a bearer and card id) on the Config tab, then press Configure. '
+            'Set the Chain ID (and a bearer and card id) on the Config screen, then press Configure. '
             '`missingChainId` means the environment is chosen but the chain id is still blank — the '
             'environment (test / production) is a side, never a URL, and the SDK holds both addresses.',
             style: TextStyle(fontSize: 10),
@@ -555,7 +605,7 @@ class _RevealScreenState extends State<RevealScreen> {
     // The EXAMPLE resolves its own `system` choice — the SDK is handed one map and told which mode
     // it is, never a policy to follow.
     final osIsDark = MediaQuery.platformBrightnessOf(context) == Brightness.dark;
-    // No Scaffold of its own: this is a tab now, and the container owns the app bar.
+    // No Scaffold of its own: this is one screen of the list, and the container owns the app bar.
     //
     // No `session == null` gate on the whole body either: that replaces every panel with a spinner
     // on a failed `configure`, putting the one thing that could fix it — pasting credentials or
@@ -590,10 +640,10 @@ class _RevealScreenState extends State<RevealScreen> {
                       : WirexThemeMode.light,
                   appearance: _loggedAppearance(osIsDark, field),
                   masked: _isMasked(field),
-                  // This example's tabs live in an `IndexedStack`, so the screen is never destroyed
-                  // — but the PLATFORM VIEW still leaves the window on a switch (measured: 8 detach
-                  // events). Under the SDK's default that re-masks a row the user is coming straight
-                  // back to. A detach here is a hand-off, not a loss of custody.
+                  // The platform view leaves the window on every move away from this screen and back
+                  // (measured on a tab switch: 8 detach events). Under the SDK's default that re-masks
+                  // a row the user is coming straight back to. A detach here is a hand-off, not a loss
+                  // of custody.
                   masksWhenDetached: false,
                   onCopyResult: (copied) {
                     DiagLog.instance.sdk('reveal copy ${field.wireName}: ${copied ? 'copied' : 'refused'}');
@@ -683,7 +733,7 @@ class _RevealScreenState extends State<RevealScreen> {
             ],
           ),
 
-          // Credentials and identity are entered on the Config tab now, shared by every surface.
+          // Credentials and identity are entered on the Config screen now, shared by every surface.
         ],
       ),
     );

@@ -1,3 +1,8 @@
+# CocoaPods trunk is read-only since 2 December 2026: the WirexMobileSDK pod is published to the Wirex specs
+# repository. Name it above the CocoaPods CDN.
+source 'https://github.com/wirexpay/cocoapods-specs.git'
+source 'https://cdn.cocoapods.org/'
+
 # iOS 15: the floor of the plugins, the native SDK and Flutter 3.35+ alike. CocoaPods resolves an app
 # at the highest floor among its pods, so a lower number here fails `pod install` on the Flutter engine.
 platform :ios, '15.0'
@@ -31,8 +36,8 @@ flutter_ios_podfile_setup
 target 'Runner' do
   use_frameworks!
 
-  # The native WirexMobileSDK pod is a dependency of the Wirex Flutter plugins' podspecs and is
-  # resolved automatically from the CocoaPods trunk — nothing to declare here.
+  # The native WirexMobileSDK pod is a dependency of the wirex_mobile_sdk plugin's podspec and is resolved
+  # from the sources at the top of this file — nothing to declare here.
   flutter_install_all_ios_pods File.dirname(File.realpath(__FILE__))
   target 'RunnerTests' do
     inherit! :search_paths

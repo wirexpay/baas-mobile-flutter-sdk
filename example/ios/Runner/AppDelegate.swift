@@ -14,7 +14,7 @@ import UIKit
   func didInitializeImplicitFlutterEngine(_ engineBridge: FlutterImplicitEngineBridge) {
     GeneratedPluginRegistrant.register(with: engineBridge.pluginRegistry)
     _ = Diagnostics.launchDate
-    // The Config tab's diagnostic log: the system share sheet, this process's own unified log (where
+    // The Config screen's diagnostic log: the system share sheet, this process's own unified log (where
     // the native SDK writes its diagnostics) and the app's identity for the log header.
     if let registrar = engineBridge.pluginRegistry.registrar(forPlugin: "WirexExampleDiagnostics") {
       let channel = FlutterMethodChannel(name: "wirex.example/diagnostics", binaryMessenger: registrar.messenger())
@@ -42,7 +42,9 @@ enum Diagnostics {
 
   static func share(_ text: String) {
     guard let root = topViewController() else { return }
-    let sheet = UIActivityViewController(activityItems: [text], applicationActivities: nil)
+    // A file, not a text item: a long text is refused by AirDrop to a Mac.
+    let item: Any = DiagLogFile.write(text, stack: "ios-flutter") ?? text
+    let sheet = UIActivityViewController(activityItems: [item], applicationActivities: nil)
     sheet.popoverPresentationController?.sourceView = root.view
     sheet.popoverPresentationController?.sourceRect = CGRect(x: root.view.bounds.midX, y: root.view.bounds.midY, width: 1, height: 1)
     root.present(sheet, animated: true)
@@ -92,5 +94,20 @@ enum Diagnostics {
     var top = window?.rootViewController
     while let presented = top?.presentedViewController { top = presented }
     return top
+  }
+}
+
+/// The log as a `.txt` file in the app's temporary folder, so the share sheet hands over a file: AirDrop to a Mac and
+/// mail take a file of any size, while a long text item is refused.
+enum DiagLogFile {
+  static func write(_ text: String, stack: String) -> URL? {
+    let stamp = ISO8601DateFormatter().string(from: Date()).replacingOccurrences(of: ":", with: "-")
+    let url = FileManager.default.temporaryDirectory.appendingPathComponent("wirex-\(stack)-log-\(stamp).txt")
+    do {
+      try text.write(to: url, atomically: true, encoding: .utf8)
+      return url
+    } catch {
+      return nil
+    }
   }
 }

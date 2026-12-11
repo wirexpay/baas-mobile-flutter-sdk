@@ -9,6 +9,10 @@ cross the Dart bridge.
   a token in place of the card values.
 - **Wallet top-up** (`WirexWalletCheckoutView`) hosts the Wirex checkout with Apple Pay and Google
   Pay.
+- **Trade** (`WirexTrade`) buys and sells stocks and coins from the user's account. Your app
+  supplies the bearer and signs each step in the user's wallet; the key never crosses the bridge.
+- **Crypto** (`WirexCrypto`) sends stablecoins from the user's account to an address on another
+  network or the same one, and gives the account's deposit addresses. It signs the same way as Trade.
 
 Use of the SDK requires an agreement with Wirex. See [LICENSE](LICENSE).
 
@@ -25,10 +29,18 @@ Use of the SDK requires an agreement with Wirex. See [LICENSE](LICENSE).
 flutter pub add wirex_mobile_sdk
 ```
 
-The native SDK is installed with the package: the `WirexMobileSDK` pod from CocoaPods trunk on iOS,
+The native SDK is installed with the package: the `WirexMobileSDK` pod on iOS,
 and `com.wirexapp.baas:mobile-sdk` from Maven Central on Android, both at the package's own version.
 The Android project needs `mavenCentral()` among its repositories, which Flutter templates already
 include.
+
+CocoaPods trunk is read-only since 2 December 2026, so the iOS SDK is published to the Wirex specs
+repository. Add it to the app's `ios/Podfile`, above the CocoaPods CDN:
+
+```ruby
+source 'https://github.com/wirexpay/cocoapods-specs.git'
+source 'https://cdn.cocoapods.org/'
+```
 
 ## Environments
 
@@ -45,6 +57,10 @@ are configured.
 The SDK never issues credentials. The host implements `WirexCredentialProvider`, which returns the
 user's access token, an action token for each scope the SDK asks for, and the user's email and wallet
 address. The SDK asks for a token when it needs one.
+
+`Trade` takes its own two: a `WirexTradeTokenProvider` for the bearer and a `WirexTradeSigner`. The
+signer answers the owner's address and signs each 32-byte hash per EIP-191 in the user's wallet.
+`Crypto` takes the same two, so one token provider and one signer serve both.
 
 ## Documentation
 

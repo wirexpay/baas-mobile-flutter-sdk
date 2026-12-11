@@ -50,7 +50,7 @@
 	<key>UIApplicationSupportsIndirectInputEvents</key>
 	<true/>
 	<!-- The `wirexqa://seed?d=<base64url(JSON)>` deep link that prefills the Config (app_links →
-	     LiveConfig.applySeedLink), so a partner or QA can arm a device without typing. `wirexqa-flutter`
+	     LiveConfig.applySeedLink), so a test device is set up without typing. `wirexqa-flutter`
 	     is this example's own scheme: iOS opens ONE app per scheme, so a link meant for this example
 	     names it. Flutter's built-in deep linking is off so app_links receives the URL. -->
 	<key>CFBundleURLTypes</key>
