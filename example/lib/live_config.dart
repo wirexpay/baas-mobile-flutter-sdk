@@ -1,7 +1,7 @@
 /// Everything the example needs at runtime that a rebuild would otherwise be required to change.
 ///
-/// Seeded from `--dart-define`, then overridden from JSON pasted into the app. **Merge, not
-/// replace**: a key absent from the pasted document keeps its previous value, so when one credential
+/// Filled on the Config screen and from a seed link. **Merge, not replace**: a key absent from a
+/// pasted document keeps its previous value, so when one credential
 /// expires you paste a document containing only that one. That is the whole reason this exists —
 /// `action_token` lives 300 seconds, and rebuilding for each is not a workflow.
 ///
@@ -37,11 +37,16 @@ class ConfigRejected extends ConfigOutcome {
 /// What [LiveConfig.applySeedLinkDetailed] did: the KEY NAMES it set, or why it set nothing. Safe to
 /// show and to log — no value travels in it.
 class SeedLinkOutcome {
-  const SeedLinkOutcome.applied(this.keys) : reason = null;
-  const SeedLinkOutcome.rejected(String this.reason) : keys = const <String>[];
+  const SeedLinkOutcome.applied(this.keys, {this.skipped = const <String>[]}) : reason = null;
+  const SeedLinkOutcome.rejected(String this.reason)
+      : keys = const <String>[],
+        skipped = const <String>[];
 
   /// Names of the keys set, in payload order. Empty when rejected.
   final List<String> keys;
+
+  /// Keys left alone because the Config screen set them, which wins over a link.
+  final List<String> skipped;
 
   /// Why nothing was applied; null when [keys] were.
   final String? reason;
@@ -57,7 +62,7 @@ class SeedLinkOutcome {
 /// system.
 /// Shared runtime state for every screen in this example.
 ///
-/// A `ChangeNotifier` because appearance belongs to a TAB OF ITS OWN and applies to BOTH surfaces.
+/// A `ChangeNotifier` because appearance belongs to a SCREEN OF ITS OWN and applies to BOTH surfaces.
 /// This is the Flutter equivalent of the notification the native examples post.
 class LiveConfig extends ChangeNotifier {
   LiveConfig._();
@@ -67,16 +72,18 @@ class LiveConfig extends ChangeNotifier {
   static const List<String> _known = <String>[
     'environment', 'bearer', 'email', 'wallet', 'cardId', 'actionToken', 'cardholderName', 'chainId', 'baasApiUrl',
     // Screen-capture protection (`FLAG_SECURE`). Only `'true'` disables it; unset / anything else keeps
-    // it ON — the secure default. Set it from the Config tab or the seed deep link to let QA capture
-    // the reveal / collect surfaces for a test.
+    // it ON — the secure default. Set it from the Config screen or the seed deep link to capture the
+    // reveal / collect surfaces in a test.
     'disableScreenProtection',
-    // Per-surface inputs a seed link may carry, so a QA device needs no typing at all: the 3DS tab's
-    // orchestrator URL and the Checkout tab's checkout token / estimation id / provider.
+    // Per-surface inputs a seed link may carry, so a test device needs no typing at all: the 3DS screen's
+    // orchestrator URL and the Checkout screen's checkout token / estimation id / provider.
     'threeDsUrl', 'checkoutToken', 'estimationId', 'walletProvider',
+    // The Trade screen. `ownerKey` is a test user's private key: memory only, never in a seed link.
+    'companyId', 'ownerKey',
   ];
 
   /// Whether to pass `dangerouslyDisableScreenProtection: true` to the SDK. Default false (protection
-  /// ON — the secure default); set `disableScreenProtection=true` to let QA screenshot the surfaces.
+  /// ON — the secure default); set `disableScreenProtection=true` to screenshot the surfaces in a test.
   bool get disableScreenProtection => credential('disableScreenProtection') == 'true';
 
   /// Bumped whenever a credential / identity value changes, so a screen can rebuild. Separate from
@@ -84,48 +91,38 @@ class LiveConfig extends ChangeNotifier {
   /// session or reconfigure a surface, an appearance change must never do either.
   final ValueNotifier<int> credentialsRevision = ValueNotifier<int>(0);
 
-  final Map<String, String> _credentials = <String, String>{
-    // `--dart-define` seeds the NON-SECRET values, so a scripted run needs less typing. Secrets are
-    // never seeded this way: a define is compiled into the binary, and a build carrying a bearer
-    // would hand it to whoever gets the file. Paste them on the Config tab instead.
-    if (const String.fromEnvironment('WIREX_EMAIL').isNotEmpty)
-      'email': const String.fromEnvironment('WIREX_EMAIL'),
-    if (const String.fromEnvironment('WIREX_WALLET').isNotEmpty)
-      'wallet': const String.fromEnvironment('WIREX_WALLET'),
-    if (const String.fromEnvironment('WIREX_CARD_ID').isNotEmpty)
-      'cardId': const String.fromEnvironment('WIREX_CARD_ID'),
-    if (const String.fromEnvironment('WIREX_CARDHOLDER_NAME').isNotEmpty)
-      'cardholderName': const String.fromEnvironment('WIREX_CARDHOLDER_NAME'),
-    if (const String.fromEnvironment('WIREX_CHAIN_ID').isNotEmpty)
-      'chainId': const String.fromEnvironment('WIREX_CHAIN_ID'),
-  };
+  final Map<String, String> _credentials = <String, String>{};
 
   /// The example keeps one map per mode and hands over the one that matches.
   final Map<String, Object?> _lightTokens = <String, Object?>{};
   final Map<String, Object?> _darkTokens = <String, Object?>{};
 
+  /// Keys the Config screen set this run; a later seed link leaves them alone.
+  final Set<String> _tabKeys = <String>{};
+
   String credential(String key) => _credentials[key] ?? '';
 
-  /// Writes a single key — the per-field Config tab's edit. An EMPTY value CLEARS the key, matching
+  /// Writes a single key — the per-field Config screen's edit. An EMPTY value CLEARS the key, matching
   /// [applyCredentials]. `notify` is false while a field is mid-edit (every keystroke) and true when
   /// it loses focus, so a screen rebuilds once on blur rather than on every character.
   void setCredential(String key, String value, {bool notify = true}) {
+    _write(key, value);
     if (value.isEmpty) {
-      _credentials.remove(key);
+      _tabKeys.remove(key);
     } else {
-      _credentials[key] = value;
+      _tabKeys.add(key);
     }
     if (!notify) return;
     // Logged on commit only (blur / switch / chip), never per keystroke — and never the value.
     DiagLog.instance.config(switch (key) {
       'environment' => 'environment switched to ${value.isEmpty ? 'test' : value}',
       'disableScreenProtection' => 'screen-capture protection ${value == 'true' ? 'OFF' : 'ON'}',
-      _ => value.isEmpty ? 'cleared $key' : 'set $key (${value.length} chars)',
+      _ => value.isEmpty ? 'cleared $key' : 'set $key = ${shownConfigValue(key, value)}',
     });
     credentialsRevision.value++;
   }
 
-  /// The SDK environment NAME the Config tab selected, defaulting to `test`. A name, never a URL.
+  /// The SDK environment NAME the Config screen selected, defaulting to `test`. A name, never a URL.
   String get environment {
     final value = credential('environment');
     return value.isEmpty ? 'test' : value;
@@ -139,9 +136,9 @@ class LiveConfig extends ChangeNotifier {
   static const Map<String, String> _seedAliases = <String, String>{'userWallet': 'wallet', 'userEmail': 'email'};
 
   /// Applies a `wirexqa://seed?d=<base64url(JSON)>` link — the deep link the example registers — from
-  /// the launch URI or from text pasted into the Config tab. Returns how many values were set, or null
+  /// the launch URI or from text pasted into the Config screen. Returns how many values were set, or null
   /// when [uri] is not a seed link (other scheme or host, no `d`, undecodable); [applySeedLinkDetailed]
-  /// says which. Any key is applied, the bearer and action token included; the payload is one base64
+  /// says which. Any key but `ownerKey` is applied, the bearer included; the payload is one base64
   /// param (no `&`/`+` to mangle). A real integration mints these from its own auth and the user's
   /// wallet; this only saves typing on a test device — every value stays in memory only.
   int? applySeedLink(Uri? uri) => applySeedLinkDetailed(uri).applied;
@@ -175,26 +172,36 @@ class LiveConfig extends ChangeNotifier {
       return SeedLinkOutcome.rejected(
           'JSON parse failed: the link looks cut short (${uri.toString().length} chars, ${decoded.length} decoded) — copy the whole link again');
     }
+    // SECURITY: links travel in chats and QR codes, and a key never expires as a bearer does.
+    if (json.containsKey('ownerKey')) {
+      return const SeedLinkOutcome.rejected('a seed link never carries ownerKey: set it on the Config screen');
+    }
     final List<String> keys = <String>[];
+    final List<String> skipped = <String>[];
     json.forEach((String rawKey, dynamic value) {
       if (value == null || '$value'.isEmpty) return;
       final String key = _seedAliases[rawKey] ?? rawKey;
-      setCredential(key, '$value', notify: false);
+      if (_tabKeys.contains(key)) {
+        skipped.add(key);
+        return;
+      }
+      _write(key, '$value');
       keys.add(key);
     });
     credentialsRevision.value++;
-    return SeedLinkOutcome.applied(keys);
+    return SeedLinkOutcome.applied(keys, skipped: skipped);
   }
 
-  /// [applySeedLink] for text pasted into the Config tab.
+  /// [applySeedLink] for text pasted into the Config screen.
   int? applySeedLinkText(String text) => applySeedLinkTextDetailed(text).applied;
 
-  /// [applySeedLinkDetailed] for text pasted into the Config tab.
+  /// [applySeedLinkDetailed] for text pasted into the Config screen.
   SeedLinkOutcome applySeedLinkTextDetailed(String text) => applySeedLinkDetailed(Uri.tryParse(text.trim()));
 
   /// Clears every credential / identity value back to empty (environment falls back to `test`).
   void resetCredentials() {
     _credentials.clear();
+    _tabKeys.clear();
     DiagLog.instance.config('reset all');
     credentialsRevision.value++;
   }
@@ -216,10 +223,12 @@ class LiveConfig extends ChangeNotifier {
       // omitting it.
       if (value.isEmpty) {
         _credentials.remove(key);
+        _tabKeys.remove(key);
         cleared.add(key);
         return;
       }
       _credentials[key] = value;
+      _tabKeys.add(key);
       applied.add(key);
     });
 
@@ -237,7 +246,9 @@ class LiveConfig extends ChangeNotifier {
   /// Per-key presence, and for JWTs whether they are still valid. The expiry check is the point: an
   /// expired `action_token` and a missing one fail identically at the API, and knowing which is the
   /// difference between pasting a new token and hunting a bug.
-  String credentialsStatus() => <String>['bearer', 'actionToken', 'cardId', 'cardholderName', 'email', 'wallet']
+  String credentialsStatus() => <String>[
+        'bearer', 'actionToken', 'cardId', 'cardholderName', 'email', 'wallet', 'companyId', 'ownerKey',
+      ]
       .map((key) {
         final value = credential(key);
         if (value.isEmpty) return '$key: —';
@@ -255,7 +266,7 @@ class LiveConfig extends ChangeNotifier {
   /// Whether the DEVICE is dark. Nothing else decides.
   ///
   /// The example used to carry its own `light | dark | system` choice, with a segmented control on
-  /// the Appearance tab and a second editor for dark-only tokens. That put a theme vocabulary on
+  /// the Appearance screen and a second editor for dark-only tokens. That put a theme vocabulary on
   /// screen the SDK does not have: it resolves no theme and holds no palette — it draws the one
   /// complete document it is handed. A control the SDK cannot honour teaches a partner the wrong
   /// contract, so the OS decides and the example swaps the document.
@@ -364,6 +375,14 @@ class LiveConfig extends ChangeNotifier {
     );
   }
 
+  void _write(String key, String value) {
+    if (value.isEmpty) {
+      _credentials.remove(key);
+    } else {
+      _credentials[key] = value;
+    }
+  }
+
   Map<String, Object?>? _parse(String json) {
     final trimmed = json.trim();
     if (trimmed.isEmpty) return null;
@@ -390,4 +409,33 @@ class LiveConfig extends ChangeNotifier {
       return null;
     }
   }
+}
+
+/// What a Config value looks like in the log. A key shows its form only, a bearer its claims, any other value
+/// itself with addresses and long tokens cut; spaces around a value are flagged, since they break a paste.
+String shownConfigValue(String key, String value) {
+  final String trimmed = value.trim();
+  final String spaces = trimmed == value ? '' : ' (spaces around the value)';
+  final String lower = key.toLowerCase();
+  if (lower.contains('ownerkey') || lower.contains('privatekey')) {
+    final bool hex = RegExp(r'^(0x)?[0-9a-fA-F]{64}$').hasMatch(trimmed);
+    return '<${value.length} chars, ${hex ? '64 hex' : 'NOT 64 hex'}${trimmed.startsWith('0x') ? ', 0x' : ''}>$spaces';
+  }
+  if (lower.contains('bearer') || lower.contains('actiontoken')) {
+    final List<String> parts = trimmed.split('.');
+    if (parts.length == 3) {
+      try {
+        final Map<String, dynamic> claims =
+            jsonDecode(utf8.decode(base64Url.decode(base64Url.normalize(parts[1])))) as Map<String, dynamic>;
+        final Object? exp = claims['exp'];
+        final String expires = exp is int ? DateTime.fromMillisecondsSinceEpoch(exp * 1000, isUtc: true).toIso8601String() : '?';
+        return '<jwt ${value.length} chars iss=${claims['iss']} company=${claims['company_id'] ?? '-'} chain=${claims['chain_id'] ?? '-'} exp=$expires>$spaces';
+      } catch (_) {}
+    }
+    return '<${value.length} chars, not a JWT>$spaces';
+  }
+  final String shown = trimmed
+      .replaceAllMapped(RegExp(r'0x[0-9a-fA-F]{40}'), (Match m) => '${m[0]!.substring(0, 6)}…${m[0]!.substring(38)}')
+      .replaceAllMapped(RegExp(r'[A-Za-z0-9+/_=-]{48,}'), (Match m) => '<token ${m[0]!.length} chars>');
+  return '"$shown"$spaces';
 }

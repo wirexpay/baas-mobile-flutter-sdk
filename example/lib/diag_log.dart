@@ -1,5 +1,5 @@
 /// The example's diagnostic log: one process-wide, in-memory list of what the example and the SDK
-/// reported this run, with a Share button on the Config tab so a tester can attach it to a bug report.
+/// reported this run, with a Share button on the Config screen, so it can go with a bug report.
 ///
 /// SECURITY: nothing here is persisted and nothing sensitive is written. Callers log key NAMES and
 /// LENGTHS, never values; [DiagLog.append] redacts anything that still looks like a token, a card
@@ -28,6 +28,16 @@ class DiagLog extends ChangeNotifier {
   List<String> get lines => List<String>.unmodifiable(_lines);
 
   int get length => _lines.length;
+
+  /// The newest [maxLines] lines, each cut at [maxLineChars]: what the Config screen draws. Share and Copy take
+  /// the whole log.
+  String tail(int maxLines, int maxLineChars) {
+    final int from = _lines.length > maxLines ? _lines.length - maxLines : 0;
+    return _lines
+        .sublist(from)
+        .map((String line) => line.length > maxLineChars ? '${line.substring(0, maxLineChars)} …' : line)
+        .join('\n');
+  }
 
   /// Lines from `[tag]` sources: `app`, `link`, `config`, `tap`, `kbd`, `sdk`, `err`.
   void append(String tag, String message) {

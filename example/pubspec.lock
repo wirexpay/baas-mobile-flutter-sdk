@@ -73,6 +73,14 @@ packages:
       url: "https://pub.dev"
     source: hosted
     version: "1.19.1"
+  convert:
+    dependency: transitive
+    description:
+      name: convert
+      sha256: b30acd5944035672bc15c6b7a8b47d773e41e2f17de064350988c5d02adb1c68
+      url: "https://pub.dev"
+    source: hosted
+    version: "3.1.2"
   cupertino_icons:
     dependency: "direct main"
     description:
@@ -200,6 +208,14 @@ packages:
       url: "https://pub.dev"
     source: hosted
     version: "2.1.8"
+  pointycastle:
+    dependency: "direct main"
+    description:
+      name: pointycastle
+      sha256: "92aa3841d083cc4b0f4709b5c74fd6409a3e6ba833ffc7dc6a8fee096366acf5"
+      url: "https://pub.dev"
+    source: hosted
+    version: "4.0.0"
   sky_engine:
     dependency: transitive
     description: flutter
@@ -353,10 +369,10 @@ packages:
     dependency: "direct main"
     description:
       name: wirex_mobile_sdk
-      sha256: "28b7cf91b450b05103b1717493b58e42170fcefa0936fa346d3f414eba1de3af"
+      sha256: "4bccc5dafbbaf6e09c2e710216ce9a1b0b9633848f1f402a8b1a86e255fbc0a6"
       url: "https://pub.dev"
     source: hosted
-    version: "0.3.15"
+    version: "0.4.7"
 sdks:
   dart: ">=3.12.2 <4.0.0"
   flutter: ">=3.44.0"

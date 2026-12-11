@@ -27,7 +27,7 @@ class _Preset {
 
   final String name;
 
-  /// What it is here to demonstrate. Shown under the button, so the tab teaches the vocabulary.
+  /// What it is here to demonstrate. Shown under the button, so the screen teaches the vocabulary.
   final String exercises;
   final Map<String, Object?> light;
   final Map<String, Object?> dark;

@@ -1,5 +1,5 @@
-/// The Config (debug) tab: a per-field form over [LiveConfig], so QA types every integration
-/// parameter and credential straight into the running build — no rebuild, no source edit, no pasted
+/// The Config (debug) screen: a per-field form over [LiveConfig], so every integration parameter
+/// and credential goes straight into the running build — no rebuild, no source edit, no pasted
 /// JSON.
 ///
 /// Mirrors the React Native example's Config screen: the same field contract (PARTNER-CONFIG.md), the
@@ -8,13 +8,15 @@
 /// that session through [LiveConfig.credentialsRevision].
 library;
 
+import 'dart:async';
+
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart' show Clipboard, ClipboardData;
 
 import 'diag_log.dart';
 import 'live_config.dart';
 
-/// The React Native example's palette, so the Config tab reads as the same product on every platform.
+/// The React Native example's palette, so the Config screen reads as the same product on every platform.
 class _P {
   static const bg = Color(0xFF0E0E1A);
   static const surface = Color(0xFF17172A);
@@ -43,15 +45,27 @@ const _integration = <_FieldSpec>[
   _FieldSpec('wallet', 'User wallet', 'X-User-Wallet (EOA)'),
   _FieldSpec('cardId', 'Card ID', 'the card Reveal / Collect act on'),
   _FieldSpec('cardholderName', 'Cardholder name', null),
-  _FieldSpec('baasApiUrl', 'BaaS API URL', 'for the Wallet “Fetch estimate” helper'),
+  _FieldSpec('baasApiUrl', 'BaaS API URL', 'for the Wallet “Fetch estimate” helper and the Trade login'),
+  _FieldSpec('companyId', 'Company ID', 'X-Company-Id of the Trade login — Wirex assigns per integration'),
 ];
 const _secrets = <_FieldSpec>[
   _FieldSpec('bearer', 'Bearer token', 'getAccessToken — Wirex bearer for the user', secure: true),
   _FieldSpec('actionToken', 'Step-up action token', 'getActionToken — card data / PIN', secure: true),
+  _FieldSpec('ownerKey', 'Owner key (TEST USER ONLY)',
+      "the Trade screen's signer and login — a test user's exported key; never a seed link", secure: true),
 ];
 
+// The diagnostic log box: how much of the log it draws, and how often.
+const int _logShownLines = 200;
+const int _logShownLineChars = 300;
+const Duration _logRenderInterval = Duration(milliseconds: 500);
+
 class ConfigScreen extends StatefulWidget {
-  const ConfigScreen({super.key});
+  const ConfigScreen({super.key, this.isShown = true});
+
+  /// Whether the screen is the one on view. It stays mounted in the app's stack after it is left, and the
+  /// diagnostic log box draws only while it shows.
+  final bool isShown;
 
   @override
   State<ConfigScreen> createState() => _ConfigScreenState();
@@ -81,10 +95,21 @@ class _ConfigScreenState extends State<ConfigScreen> {
       });
       _focus[spec.key] = node;
     }
-    // A seed deep link (or any other code path) can change a value while this tab is built. Pull the
+    // A seed deep link (or any other code path) can change a value while this screen is built. Pull the
     // new values into the fields when that happens, skipping the one being edited so typing is not cut.
     LiveConfig.instance.credentialsRevision.addListener(_syncControllers);
+    _readDiag();
     DiagLog.instance.addListener(_diagChanged);
+  }
+
+  @override
+  void didUpdateWidget(covariant ConfigScreen oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    // Back on view: draw the lines that arrived while hidden. The build that follows shows them.
+    if (widget.isShown && !oldWidget.isShown && _diagDirty) {
+      _readDiag();
+      _scrollDiagToEnd();
+    }
   }
 
   void _syncControllers() {
@@ -101,6 +126,7 @@ class _ConfigScreenState extends State<ConfigScreen> {
   void dispose() {
     LiveConfig.instance.credentialsRevision.removeListener(_syncControllers);
     DiagLog.instance.removeListener(_diagChanged);
+    _diagTimer?.cancel();
     _diagScroll.dispose();
     for (final c in _controllers.values) {
       c.dispose();
@@ -121,23 +147,49 @@ class _ConfigScreenState extends State<ConfigScreen> {
     final int? applied = outcome.applied;
     DiagLog.instance.link(outcome.isApplied
         ? 'applied ${outcome.keys.length} values: ${outcome.keys.join(',')}'
+            '${outcome.skipped.isEmpty ? '' : ' skipped: ${outcome.skipped.join(',')}'}'
         : 'rejected: ${outcome.reason}');
     FocusManager.instance.primaryFocus?.unfocus();
     setState(() {
       _seedOk = applied != null;
       _seedStatus = applied == null
           ? 'Not a wirexqa://seed link — ${outcome.reason}'
-          : 'Applied $applied value${applied == 1 ? '' : 's'}';
+          : 'Applied $applied value${applied == 1 ? '' : 's'}'
+              '${outcome.skipped.isEmpty ? '' : ' · kept ${outcome.skipped.join(', ')} (set on this screen or in the file)'}';
       if (applied != null) _seed.clear();
     });
   }
 
   final ScrollController _diagScroll = ScrollController();
 
+  // The log box draws the newest lines only, at most every _logRenderInterval, and only while the screen shows.
+  // Rebuilding the screen with the whole log on every line froze the app: the log keeps up to 2000 lines, a trade
+  // adds several a second, and this screen stays mounted in the app's stack after it is left. Share and Copy still hand over the whole log.
+  String _diagText = '';
+  int _diagCount = 0;
+  bool _diagDirty = true;
+  Timer? _diagTimer;
+
+  void _readDiag() {
+    _diagDirty = false;
+    _diagText = DiagLog.instance.tail(_logShownLines, _logShownLineChars);
+    _diagCount = DiagLog.instance.length;
+  }
+
   void _diagChanged() {
-    if (!mounted) return;
-    setState(() {});
-    // Keep the newest line in view.
+    _diagDirty = true;
+    _diagTimer ??= Timer(_logRenderInterval, _renderDiag);
+  }
+
+  void _renderDiag() {
+    _diagTimer = null;
+    if (!mounted || !widget.isShown) return;
+    setState(_readDiag);
+    _scrollDiagToEnd();
+  }
+
+  /// Keeps the newest line in view.
+  void _scrollDiagToEnd() {
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (_diagScroll.hasClients) _diagScroll.jumpTo(_diagScroll.position.maxScrollExtent);
     });
@@ -204,7 +256,7 @@ class _ConfigScreenState extends State<ConfigScreen> {
               const SizedBox(height: 8),
               Text(
                 _seedStatus ??
-                    'Paste the link the QA kit prints (the same one the app opens as a deep link); Apply fills every field below.',
+                    'Paste a seed link (the same one the app opens as a deep link); Apply fills every field below.',
                 style: TextStyle(
                     fontSize: 12, color: _seedStatus == null ? _P.textFaint : (_seedOk ? _P.teal : _P.pink)),
               ),
@@ -233,7 +285,7 @@ class _ConfigScreenState extends State<ConfigScreen> {
                   subtitle: const Text(
                     'On — card data is HIDDEN from screenshots / screen-recording on Reveal, Collect & 3DS '
                     '(the secure default).\n'
-                    'Off — data is VISIBLE so QA can capture it for a test.',
+                    'Off — data is VISIBLE, so a screenshot or a recording captures it.',
                     style: TextStyle(color: _P.textDim, fontSize: 11),
                   ),
                   value: !LiveConfig.instance.disableScreenProtection,
@@ -286,7 +338,7 @@ class _ConfigScreenState extends State<ConfigScreen> {
                   child: SingleChildScrollView(
                     controller: _diagScroll,
                     child: SelectableText(
-                      DiagLog.instance.length == 0 ? '(empty)' : DiagLog.instance.lines.join('\n'),
+                      _diagText.isEmpty ? '(empty)' : _diagText,
                       style: const TextStyle(fontFamily: 'monospace', fontSize: 10, color: _P.textDim, height: 1.3),
                     ),
                   ),
@@ -306,7 +358,11 @@ class _ConfigScreenState extends State<ConfigScreen> {
                 ],
               ),
               const SizedBox(height: 6),
-              Text('${DiagLog.instance.length} lines', style: const TextStyle(fontSize: 11, color: _P.textFaint)),
+              Text(
+                '$_diagCount lines'
+                '${_diagCount > _logShownLines ? ' · the last $_logShownLines shown; Share and Copy take all' : ''}',
+                style: const TextStyle(fontSize: 11, color: _P.textFaint),
+              ),
             ]),
           ],
         ),

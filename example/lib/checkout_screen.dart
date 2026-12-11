@@ -19,7 +19,7 @@ import 'sample_config.dart';
 /// (see android/app/src/main/AndroidManifest.xml).
 const String _walletReturnUrl = 'https://wirex-sdk-example.wirexapp.tech/wallet-return';
 
-/// The Checkout tab: provider config in, quote in, `WirexWalletCheckoutView` mounted, every event
+/// The Checkout screen: provider config in, quote in, `WirexWalletCheckoutView` mounted, every event
 /// logged. What a partner's top-up screen does, minus the estimate and execute calls — the SDK
 /// knows nothing about either, so this example has nothing to call.
 class CheckoutScreen extends StatefulWidget {
@@ -45,6 +45,13 @@ class _CheckoutScreenState extends State<CheckoutScreen> {
   // backend-minted checkout token and the estimate's provider name, and catches the return App Link.
   final TextEditingController _checkoutToken = TextEditingController();
   final TextEditingController _provider = TextEditingController(text: 'nuvei');
+
+  // The user's chain for token mode and the Custom Tab. Defaults to the Config screen's chain id: the one "Fetch
+  // estimate" prices on, so the token and the estimate it names live on it. Empty = the company's chain.
+  final TextEditingController _chainId = TextEditingController();
+
+  /// The token-mode auth the iOS checkout was MOUNTED with (null = legacy), captured like the quote.
+  WirexWalletCheckoutAuth? _auth;
   StreamSubscription<Uri>? _linkSub;
 
   /// Never in a release build: it is the one switch that makes the payment web view inspectable.
@@ -66,13 +73,14 @@ class _CheckoutScreenState extends State<CheckoutScreen> {
   final List<String> _events = <String>[];
   String _note = '';
 
-  // A seed link (deep link or the Config tab's field) may carry the checkout token, estimation id and
-  // provider: prefill those fields, so a QA device needs no typing. They stay editable.
+  // A seed link (deep link or the Config screen's field) may carry the checkout token, estimation id and
+  // provider: prefill those fields, so a test device needs no typing. They stay editable.
   void _syncFromConfig() {
     for (final MapEntry<TextEditingController, String> e in <TextEditingController, String>{
       _checkoutToken: 'checkoutToken',
       _estimationId: 'estimationId',
       _provider: 'walletProvider',
+      _chainId: 'chainId',
     }.entries) {
       final String seeded = LiveConfig.instance.credential(e.value);
       if (seeded.isNotEmpty && e.key.text != seeded) e.key.text = seeded;
@@ -112,6 +120,7 @@ class _CheckoutScreenState extends State<CheckoutScreen> {
     _currency.dispose();
     _ttlSeconds.dispose();
     _checkoutToken.dispose();
+    _chainId.dispose();
     _provider.dispose();
     super.dispose();
   }
@@ -142,18 +151,29 @@ class _CheckoutScreenState extends State<CheckoutScreen> {
       setState(() => _note = 'Custom Tab: set a checkout token and the estimate\'s provider name');
       return;
     }
-    final String url = await WirexWalletLaunch.buildUrl(
-      widget.config,
-      WirexWalletLaunchParams(
-        checkoutToken: token,
-        quote: (quoteParse as QuoteParseOk).quote,
-        provider: provider,
-        returnUrl: _walletReturnUrl,
-      ),
-    );
+    final String? chain = _chainOrNull();
+    final String url;
+    try {
+      url = await WirexWalletLaunch.buildUrl(
+        widget.config,
+        WirexWalletLaunchParams(
+          checkoutToken: token,
+          quote: (quoteParse as QuoteParseOk).quote,
+          provider: provider,
+          returnUrl: _walletReturnUrl,
+          chainId: chain,
+        ),
+      );
+    } on ArgumentError catch (e) {
+      // A chainId that is not a positive whole number of at most 12 digits.
+      DiagLog.instance.err('wallet launch refused: ${e.message}');
+      if (mounted) setState(() => _note = 'refused by the SDK: ${e.message}');
+      return;
+    }
     if (!mounted) return;
-    // The fragment carries the token — log only the part before it.
-    setState(() => _events.add(_stamp('opening Custom Tab: ${url.split('#').first}#<redacted>')));
+    // The fragment carries the token — log only the part before it. The chain id is not a secret.
+    setState(() => _events.add(_stamp('opening Custom Tab: ${url.split('#').first}#<redacted> '
+        '(chainId ${chain ?? 'none, the company\'s chain'})')));
     final bool ok = await launchUrl(Uri.parse(url), mode: LaunchMode.inAppBrowserView);
     DiagLog.instance.app('wallet Custom Tab ${ok ? 'opened' : 'could not open'}');
     if (!ok && mounted) setState(() => _note = 'could not open a Custom Tab on this device');
@@ -192,7 +212,7 @@ class _CheckoutScreenState extends State<CheckoutScreen> {
     );
   }
 
-  // Prices a top-up with the documented Wirex BaaS API using the bearer on the Config tab, and fills
+  // Prices a top-up with the documented Wirex BaaS API using the bearer on the Config screen, and fills
   // the estimation id. Pricing a top-up is the partner backend's job; this is a convenience to verify
   // a token and get a real id without a backend. The SDK only consumes the id.
   Future<void> _fetchEstimate() async {
@@ -205,7 +225,7 @@ class _CheckoutScreenState extends State<CheckoutScreen> {
     final String email = LiveConfig.instance.credential('email');
     // https only: the bearer goes to whatever is typed here. The chain id is required by the API.
     if (!base.startsWith('https://') || bearer.isEmpty || chainId.isEmpty) {
-      setState(() => _note = 'Fetch estimate: set an https BaaS API URL, a bearer and the chain id on the Config tab');
+      setState(() => _note = 'Fetch estimate: set an https BaaS API URL, a bearer and the chain id on the Config screen');
       return;
     }
     final Map<String, String> headers = <String, String>{
@@ -218,7 +238,7 @@ class _CheckoutScreenState extends State<CheckoutScreen> {
     } else if (email.isNotEmpty) {
       headers['X-User-Email'] = email;
     } else {
-      setState(() => _note = 'Fetch estimate: set a user wallet or email on the Config tab');
+      setState(() => _note = 'Fetch estimate: set a user wallet or email on the Config screen');
       return;
     }
     final String currency = _currency.text.trim().isEmpty ? 'EUR' : _currency.text.trim();
@@ -277,13 +297,45 @@ class _CheckoutScreenState extends State<CheckoutScreen> {
     return scaled.isEmpty ? '0' : scaled;
   }
 
+  String? _chainOrNull() {
+    final String chain = _chainId.text.trim();
+    return chain.isEmpty ? null : chain;
+  }
+
+  /// The token-mode auth from the fields: null without a token (legacy).
+  WirexWalletCheckoutAuth? _currentAuth() {
+    final String token = _checkoutToken.text.trim();
+    return token.isEmpty ? null : WirexWalletCheckoutAuth(checkoutToken: token, chainId: _chainOrNull());
+  }
+
+  /// The SDK's own chain rule, before a platform view is built with the value: the view takes its creation
+  /// params when it builds, and a refusal there would be a broken box instead of a message. The launch builder is
+  /// pure and applies the same rule as the checkout view.
+  String? _chainRefusal(WirexWalletQuote quote) {
+    try {
+      WirexWalletLaunch.buildFragment(
+          WirexWalletLaunchParams(checkoutToken: 'check', quote: quote, provider: 'check', chainId: _chainOrNull()));
+      return null;
+    } on ArgumentError catch (e) {
+      return '${e.message}';
+    }
+  }
+
   void _mount() {
     DiagLog.instance.tap('Wallet: Mount checkout tapped');
     final ({WirexWalletQuote quote, WirexWalletProviderConfig config})? parsed = _parseInputs();
     if (parsed == null) return;
+    final WirexWalletCheckoutAuth? auth = _currentAuth();
+    final String? refusal = auth == null ? null : _chainRefusal(parsed.quote);
+    if (refusal != null) {
+      DiagLog.instance.err('wallet mount refused: $refusal');
+      setState(() => _note = 'refused by the SDK: $refusal');
+      return;
+    }
     setState(() {
       _quote = parsed.quote;
       _providerConfig = parsed.config;
+      _auth = auth;
       _mountGeneration += 1;
       _controller = null;
       _events.clear();
@@ -303,7 +355,15 @@ class _CheckoutScreenState extends State<CheckoutScreen> {
     // Through the CONTROLLER, deliberately: passing a changed quote to the widget makes the same
     // call, and doing both here would re-arm twice. Either way the buttons stay and the review
     // screen and countdown refresh — never remount for a new price.
-    await controller.rearm(parsed.quote, parsed.config);
+    // TOKEN MODE: a fresh token travels with the fresh quote; one that names no chain keeps the current chain.
+    try {
+      await controller.rearm(parsed.quote, parsed.config,
+          auth: _currentAuth(), provider: _provider.text.trim().isEmpty ? null : _provider.text.trim());
+    } on ArgumentError catch (e) {
+      DiagLog.instance.err('wallet rearm refused: ${e.message}');
+      setState(() => _note = 'refused by the SDK: ${e.message}');
+      return;
+    }
     setState(() =>
         _note = 'rearmed with estimationId "${parsed.quote.estimationId}" — countdown restarted');
   }
@@ -415,6 +475,7 @@ class _CheckoutScreenState extends State<CheckoutScreen> {
             const SizedBox(height: 8),
             _field('checkout token (minted by your backend)', _checkoutToken),
             _field('provider (estimate\'s provider name)', _provider),
+            _field('chainId (the token\'s chain; empty = the company\'s)', _chainId),
             const SizedBox(height: 8),
             Wrap(
               spacing: 8,
@@ -425,6 +486,16 @@ class _CheckoutScreenState extends State<CheckoutScreen> {
               ],
             ),
           ] else ...<Widget>[
+            const SizedBox(height: 8),
+            const Text(
+              'Token mode: a backend-minted checkout token makes the frame execute the top-up itself. '
+              'Empty token = legacy (the sheet returns a token to the app).',
+              style: TextStyle(fontSize: 11),
+            ),
+            const SizedBox(height: 8),
+            _field('checkout token (empty = legacy)', _checkoutToken),
+            _field('provider (estimate\'s provider name)', _provider),
+            _field('chainId (the token\'s chain; empty = the company\'s)', _chainId),
             SwitchListTile(
               dense: true,
               contentPadding: EdgeInsets.zero,
@@ -495,6 +566,8 @@ class _CheckoutScreenState extends State<CheckoutScreen> {
                         googlePay: WirexWalletGooglePayButton(),
                       )
                     : null,
+                auth: _auth,
+                provider: _auth == null || _provider.text.trim().isEmpty ? null : _provider.text.trim(),
                 debug: _debug,
                 onCreated: (WirexWalletCheckoutController controller) => _controller = controller,
                 onEvent: _onEvent,

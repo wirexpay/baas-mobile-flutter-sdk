@@ -71,6 +71,46 @@ void main() {
     });
   });
 
+  group('the Trade sources: the Config screen, then a seed link', () {
+    String seed(Map<String, String> payload) =>
+        'wirexqa://seed?d=${base64Url.encode(utf8.encode(jsonEncode(payload))).replaceAll('=', '')}';
+
+    setUp(config.resetCredentials);
+
+    test('a seed link carrying ownerKey is refused whole', () {
+      final SeedLinkOutcome outcome =
+          config.applySeedLinkTextDetailed(seed(<String, String>{'chainId': '8453', 'ownerKey': '0xfake'}));
+      expect(outcome.isApplied, isFalse);
+      expect(outcome.reason, contains('never carries ownerKey'));
+      expect(outcome.reason, isNot(contains('0xfake')));
+      expect(config.credential('chainId'), '');
+      expect(config.credential('ownerKey'), '');
+    });
+
+    test('the Config screen wins over a later seed link, which names what it kept', () {
+      config.setCredential('companyId', 'from-tab');
+      final SeedLinkOutcome outcome =
+          config.applySeedLinkTextDetailed(seed(<String, String>{'companyId': 'from-seed', 'chainId': '8453'}));
+      expect(config.credential('companyId'), 'from-tab');
+      expect(config.credential('chainId'), '8453');
+      expect(outcome.keys, <String>['chainId']);
+      expect(outcome.skipped, <String>['companyId']);
+    });
+
+    test('an empty value on the screen still clears what a seed link set', () {
+      config.applySeedLinkTextDetailed(seed(<String, String>{'bearer': 'from-seed'}));
+      config.setCredential('bearer', '');
+      expect(config.credential('bearer'), '');
+    });
+
+    test('the status says a value is set, never the value', () {
+      config.setCredential('ownerKey', '0x0101010101010101010101010101010101010101010101010101010101010101');
+      final String status = config.credentialsStatus();
+      expect(status, contains('ownerKey: set'));
+      expect(status, isNot(contains('0x0101')));
+    });
+  });
+
   group('appearance', () {
     test('each mode gets its own map, and nothing is layered between them', () {
       // `osIsDark` is the ONLY selector now — the example carries no theme choice, because the SDK

@@ -25,8 +25,8 @@ void main() {
 
   group('applySeedLinkDetailed', () {
     final LiveConfig config = LiveConfig.instance;
-    // {"chainId":"5042002","email":"qa@example.com"}
-    const String payload = 'eyJjaGFpbklkIjoiNTA0MjAwMiIsImVtYWlsIjoicWFAZXhhbXBsZS5jb20ifQ';
+    // {"chainId":"5042002","email":"user@example.com"}
+    const String payload = 'eyJjaGFpbklkIjoiNTA0MjAwMiIsImVtYWlsIjoidXNlckBleGFtcGxlLmNvbSJ9';
 
     test('names the keys it applied, for either accepted scheme', () {
       for (final String scheme in <String>['wirexqa', 'wirexqa-flutter']) {

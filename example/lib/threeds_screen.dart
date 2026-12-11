@@ -11,9 +11,6 @@ import 'live_config.dart';
 ///
 /// A real host takes `three_ds_state.url` from its own `POST /v1/cards/topup/execute` reply. This
 /// shows the SDK's part: the origin refusal, the states, the challenge, and the outcome.
-///
-/// A URL passed as `--dart-define=WIREX_THREEDS_URL=…` fills the field and starts once, for scripted
-/// runs.
 class ThreeDSScreen extends StatefulWidget {
   const ThreeDSScreen({super.key});
 
@@ -22,9 +19,7 @@ class ThreeDSScreen extends StatefulWidget {
 }
 
 class _ThreeDSScreenState extends State<ThreeDSScreen> {
-  static const _launchUrl = String.fromEnvironment('WIREX_THREEDS_URL');
-
-  final _url = TextEditingController(text: _launchUrl);
+  final _url = TextEditingController();
   final FocusNode _urlFocus = FocusNode();
   Future<void>? _configured;
   String? _configuredKey;
@@ -35,8 +30,7 @@ class _ThreeDSScreenState extends State<ThreeDSScreen> {
   @override
   void initState() {
     super.initState();
-    if (_launchUrl.isNotEmpty) WidgetsBinding.instance.addPostFrameCallback((_) => _start());
-    // A seed link (deep link or the Config tab's field) may carry `threeDsUrl`: prefill the field.
+    // A seed link (deep link or the Config screen's field) may carry `threeDsUrl`: prefill the field.
     _syncFromConfig();
     LiveConfig.instance.credentialsRevision.addListener(_syncFromConfig);
   }
@@ -62,7 +56,7 @@ class _ThreeDSScreenState extends State<ThreeDSScreen> {
         '(url ${target == null || !target.hasScheme ? 'not a URL' : '${target.scheme}://${target.host}'}, ${_url.text.length} chars)');
     try {
       // `testMode` and the Screen capture switch are read at configure time: reconfigure when the
-      // Config tab changed either.
+      // Config screen changed either.
       final bool testMode = LiveConfig.instance.isTestMode;
       final bool disableProtection = LiveConfig.instance.disableScreenProtection;
       final String key = '$testMode|$disableProtection';
@@ -71,7 +65,7 @@ class _ThreeDSScreenState extends State<ThreeDSScreen> {
         _configured = WirexThreeDS.instance.configure(
           testMode: testMode,
           logging: 'info',
-          // DEV/TEST ONLY — the Config tab's Screen capture switch, the same one Reveal and Collect
+          // DEV/TEST ONLY — the Config screen's Screen capture switch, the same one Reveal and Collect
           // read. Off = the challenge is visible to screenshots and recording (device clouds).
           dangerouslyDisableScreenProtection: disableProtection,
         );

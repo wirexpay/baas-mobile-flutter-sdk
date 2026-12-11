@@ -1,0 +1,106 @@
+/// The Trade screen's one `WirexTrade`, built from the config and rebuilt, the old one disposed, when
+/// the environment, the chain or the signer changes. With a pasted bearer and no key it reads only.
+library;
+
+import 'package:wirex_mobile_sdk/wirex_mobile_sdk.dart';
+
+import 'diag_log.dart';
+import 'key_login.dart';
+import 'live_config.dart';
+import 'trade_identity.dart';
+
+export 'trade_identity.dart' show ExampleTradeSigner;
+
+/// Why there is no `WirexTrade`: a config field is missing or wrong. Names fields, never values.
+class TradeUnavailable implements Exception {
+  const TradeUnavailable(this.message);
+  final String message;
+
+  @override
+  String toString() => message;
+}
+
+typedef TradeFactory = Future<WirexTrade> Function({
+  required bool testMode,
+  required String chainId,
+  required WirexTradeTokenProvider tokenProvider,
+  required WirexTradeSigner signer,
+});
+
+Future<WirexTrade> _createTrade({
+  required bool testMode,
+  required String chainId,
+  required WirexTradeTokenProvider tokenProvider,
+  required WirexTradeSigner signer,
+}) =>
+    WirexTrade.create(testMode: testMode, chainId: chainId, tokenProvider: tokenProvider, signer: signer);
+
+class TradeSession {
+  TradeSession({KeyLogin? login, TradeFactory? create})
+      : login = login ?? exampleLogin,
+        _create = create ?? _createTrade;
+
+  final KeyLogin login;
+  final TradeFactory _create;
+  WirexTrade? _trade;
+  String _key = '';
+
+  /// The key a `WirexTrade` is built for: test mode, chain and the signer's address.
+  static String keyFor({required bool testMode, required String chainId, required String address}) =>
+      '$testMode|$chainId|$address';
+
+  /// The Config screen's signer and chain, or why there is none. Names fields, never values.
+  static ({WirexTradeSigner signer, TradeIdentity identity}) identityOrThrow(LiveConfig config) {
+    final TradeIdentity identity = TradeIdentity.from(config.credential);
+    final WirexTradeSigner? signer = identity.signer;
+    final String? problem = identity.problem;
+    if (signer == null && problem != null && problem != 'ownerKey or a bearer') throw TradeUnavailable(problem);
+    final List<String> missing = <String>[if (signer == null) 'ownerKey or a bearer', if (identity.chainId.isEmpty) 'chainId'];
+    if (missing.isNotEmpty) throw TradeUnavailable('set ${missing.join(', ')} on the Config screen');
+    return (signer: signer!, identity: identity);
+  }
+
+  /// The last [current] or [dispose]; the next one starts after it, so two callers never build two trades.
+  Future<void> _turn = Future<void>.value();
+
+  /// Runs [step] after the steps before it. A failed step fails only its own caller.
+  Future<T> _inTurn<T>(Future<T> Function() step) {
+    final Future<T> next = _turn.then((_) => step());
+    _turn = next.then<void>((_) {}, onError: (Object _) {});
+    return next;
+  }
+
+  /// The trade for the config as it stands, rebuilt when its key changed. Calls run one after another. A rebuild
+  /// disposes the old trade, so call it only while no call uses that trade.
+  Future<WirexTrade> current() => _inTurn(_current);
+
+  Future<WirexTrade> _current() async {
+    final LiveConfig config = LiveConfig.instance;
+    final (:WirexTradeSigner signer, :TradeIdentity identity) = identityOrThrow(config);
+    final String chainId = identity.chainId;
+    final String key = keyFor(
+        testMode: config.isTestMode, chainId: chainId, address: '${signer.address}|${identity.readOnly ? 'read-only' : 'key'}');
+    final WirexTrade? existing = _trade;
+    if (existing != null && key == _key) return existing;
+    _trade = null;
+    _key = '';
+    if (existing != null) await existing.dispose();
+    final WirexTrade trade = await _create(
+      testMode: config.isTestMode,
+      chainId: chainId,
+      tokenProvider: login,
+      signer: signer,
+    );
+    _trade = trade;
+    _key = key;
+    DiagLog.instance.sdk('trade created (testMode=${config.isTestMode}, chainId ${chainId.length} chars)');
+    return trade;
+  }
+
+  Future<void> dispose() => _inTurn(() async {
+        final WirexTrade? trade = _trade;
+        _trade = null;
+        _key = '';
+        await trade?.dispose();
+      });
+}

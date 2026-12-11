@@ -1,4 +1,4 @@
-/// The sample provider configuration, and the parse the Checkout tab runs over pasted JSON.
+/// The sample provider configuration, and the parse the Checkout screen runs over pasted JSON.
 library;
 
 import 'dart:convert';

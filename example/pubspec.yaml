@@ -33,15 +33,19 @@ dependencies:
 
   # The Wirex Mobile SDK — ONE package, all four surfaces: card reveal, card collect, 3-D Secure
   # and wallet top-up. Resolved from pub.dev.
-  wirex_mobile_sdk: ^0.3.15
+  wirex_mobile_sdk: ^0.4.7
 
-  # For the "Fetch estimate" helper on the Wallet tab (calls the documented BaaS API).
+  # For the "Fetch estimate" helper on the Wallet screen (calls the documented BaaS API).
   http: ^1.2.2
 
   # Android wallet checkout: open the Chrome Custom Tab (inAppBrowserView) and catch the return
   # App Link. iOS keeps the inline WirexWalletCheckoutView, so these are Android's launch path.
   url_launcher: ^6.3.0
   app_links: ^6.3.0
+
+  # The Trade screen's test signer (lib/test_signer.dart): keccak256 and secp256k1. Pinned exactly; the
+  # example alone depends on it, never the SDK.
+  pointycastle: 4.0.0
 
   # The following adds the Cupertino Icons font to your application.
   # Use with the CupertinoIcons class for iOS style icons.

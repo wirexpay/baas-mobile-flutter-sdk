@@ -1,3 +1,28 @@
+## 0.4.7
+
+The first public release of the 0.4 line: Trade and Crypto, and the wallet top-up takes the user's chain.
+
+- Install: CocoaPods trunk is read-only since 2 December 2026, so the native `WirexMobileSDK` pod comes from the Wirex specs repository. Add `source 'https://github.com/wirexpay/cocoapods-specs.git'` above `source 'https://cdn.cocoapods.org/'` in `ios/Podfile`.
+- Trade: `WirexTrade` buys and sells stocks and coins from the user's account, on Base or Arc. `account`, `setUpAccount`, `catalog`, `quote`, `execute`, `openOrders`, `resume` and `dispose`, with an `onStep` listener for each step and `WirexTradeError` for each failure.
+- Trade: the host signs. `WirexTradeSigner.signPersonal` gets a 32-byte hash and answers its 65-byte signature; the key never crosses the bridge. `WirexTradeTokenProvider` supplies the bearer.
+- Crypto: `WirexCrypto` sends from the user's main account over a direct transfer, CCTP, rhino.fi or Across, and gives deposit addresses by family. `balances`, `quoteSend`, `send`, `resumeSend`, `sendStatus`, `pendingSends`, `depositAddress` and `dispose`, with `WirexCryptoError` for each failure. It takes the same signer and token provider as `Trade`.
+- Example: a Crypto screen with the panels Balances, Send, Pending and Deposit. It refuses a production send worth more than 10 USD, and holds its quotes in memory only.
+- Example: a Trade screen with the panels Account, Catalog, Quote, Trade and Open orders. It signs with a test user's key from the Config screen, held in memory only, and refuses a production trade worth more than 10 USD.
+- Example: the app opens on a list of its screens instead of a tab bar, which no longer fits eight screens. A screen keeps its state after a return to the list.
+- Example: the Trade screen's catalog shows each symbol's price and 24-hour change, with a filter for stocks and coins, and a tap draws a 30-day chart under the row. The numbers come from the BaaS API with the same bearer, not from the SDK: the price from `/api/v1/rates`, the change and the closes from the markets route, at most 50 symbols a request.
+- Example: the holdings chart says "no USD value for the holding" when the SDK gives a holding no value, instead of "no holdings".
+- Example: the diagnostic log writes the whole error line of a failed call (reason, step, route and HTTP status), as the screen shows it.
+- Example: on iOS, a seed link that starts the app is applied. Before, only a link to a running app was.
+- Trade: `catalog()` lists the stocks and the coins the swap route trades. It leaves out `Synthetic` tokens, the `DerivativeStable` and `DerivativeVolatile` types, the chain's USDC, and OUSD and OEUR. A quote for a symbol the catalog does not list fails with `unknown_symbol` before any request.
+- Wallet: `WirexWalletCheckoutAuth.chainId` and `WirexWalletLaunchParams.chainId` take the user's chain. The page sends it as the `X-Chain-Id` of the top-up, in place of the chain of the company that the client id names. A malformed value throws an `ArgumentError`. A re-arm whose auth names no chain keeps the current chain.
+- Collect: an expiry that arrives whole (autofill, a paste) is read as a date, so `12/2030` no longer becomes `12/20`.
+- Example: the Trade login and the Wallet "Fetch estimate" helper use the BaaS API URL of the Config screen, and name no host of their own. An empty field is reported.
+- Example: the example depends on `wirex_mobile_sdk` 0.4.7, and its Podfile names the Wirex specs repository.
+
+## 0.3.16
+
+- Version aligned with the other mobile SDKs. No Flutter change.
+
 ## 0.3.15
 
 - 3-D Secure on iOS: the challenge now renders (the native view was left off-screen by the platform view's frame updates, so `state: challenge` showed an empty box).

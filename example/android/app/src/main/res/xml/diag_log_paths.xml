@@ -1,0 +1,5 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- The diagnostic log files Share log hands over, in the app's cache. -->
+<paths>
+    <cache-path name="diag" path="diag/" />
+</paths>

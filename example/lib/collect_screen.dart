@@ -211,7 +211,7 @@ class _CollectScreenState extends State<CollectScreen> {
           const SizedBox(height: 12),
           // No height: the form reports its own, so the appearance tokens decide it.
           WirexCollectFormView(
-              // The SAME tokens the reveal rows get, from the Appearance tab. Passed as raw maps
+              // The SAME tokens the reveal rows get, from the Appearance screen. Passed as raw maps
               // because the collect binding hands the document to the native reader rather than
               // parsing it in Dart — one implementation of the fallback chain per platform.
               appearance: LiveConfig.instance.appearanceTokens(osIsDark),

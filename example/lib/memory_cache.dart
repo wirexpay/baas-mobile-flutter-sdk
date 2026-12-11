@@ -1,4 +1,4 @@
-/// An in-memory `WirexWalletAvailabilityCache`, observable so the Availability tab can render what
+/// An in-memory `WirexWalletAvailabilityCache`, observable so the Availability screen can render what
 /// the SDK persisted through it.
 ///
 /// The only thing the SDK ever writes here is `{"applePay":bool,"googlePay":bool}` under the probe
