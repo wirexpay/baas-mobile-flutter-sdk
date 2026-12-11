@@ -2,6 +2,7 @@
 /// `POST /api/v1/user/authorize` in wallet-signature mode, and the token is kept in memory until it expires.
 library;
 
+import 'dart:async';
 import 'dart:convert';
 
 import 'package:http/http.dart' as http;
@@ -39,6 +40,13 @@ class KeyLogin implements WirexTradeTokenProvider {
   String? _token;
   int _expiresAt = 0;
   String _tokenScope = '';
+
+  /// The logins running now, by scope: a second caller for the same scope waits for the running one. The login is
+  /// rate-limited and each nonce is single-use, so two screens asking at once must not log in twice.
+  final Map<String, Future<String>> _inFlight = <String, Future<String>>{};
+
+  /// How long a login may take before it fails, so a server that never answers frees the screens.
+  static const Duration timeout = Duration(seconds: 30);
 
   /// Drops the cached login, so the next call logs in again.
   void reset() {
@@ -79,6 +87,18 @@ class KeyLogin implements WirexTradeTokenProvider {
     final String? cached = _token;
     if (cached != null && scope == _tokenScope && nowSeconds < _expiresAt - 30) return cached;
 
+    final Future<String>? running = _inFlight[scope];
+    if (running != null) return running;
+    final Future<String> login = _login(signer, companyId, chainId, base, scope, nowSeconds);
+    _inFlight[scope] = login;
+    try {
+      return await login;
+    } finally {
+      if (identical(_inFlight[scope], login)) _inFlight.remove(scope);
+    }
+  }
+
+  Future<String> _login(TestSigner signer, String companyId, String chainId, String base, String scope, int nowSeconds) async {
     final String signature = hexOf(signer.signPersonalMessage(
         loginMessage(owner: signer.address, companyId: companyId, chainId: chainId, nonce: nowSeconds)));
     final http.Response response;
@@ -95,7 +115,10 @@ class KeyLogin implements WirexTradeTokenProvider {
           'message_signature': signature,
           'nonce': nowSeconds,
         }),
-      );
+      ).timeout(timeout);
+    } on TimeoutException {
+      DiagLog.instance.err('key login: no answer in ${timeout.inSeconds} s');
+      throw KeyLoginException('login failed: no answer in ${timeout.inSeconds} s');
     } on Exception catch (error) {
       DiagLog.instance.err('key login: ${error.runtimeType}');
       throw KeyLoginException('login failed: ${error.runtimeType}');

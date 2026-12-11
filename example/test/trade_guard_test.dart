@@ -37,7 +37,59 @@ WirexTradeOrder _order(WirexTradeSide side, String amountIn, String out) => Wire
       validUntil: '2026-01-01T00:00:00Z',
     );
 
+WirexTradeQuote _quote(String amountIn, String? transferFee, {String orderId = 'order-1'}) => WirexTradeQuote(
+      orderId: orderId,
+      market: WirexTradeMarket.stock,
+      side: WirexTradeSide.buy,
+      symbol: 'TEST',
+      token: '0x0000000000000000000000000000000000000001',
+      wallet: '0x0000000000000000000000000000000000000002',
+      executionMethod: 'System',
+      tokenIn: '0x0000000000000000000000000000000000000003',
+      amountIn: amountIn,
+      tokenInDecimals: 6,
+      tokenOut: '0x0000000000000000000000000000000000000004',
+      estimatedAmountOut: '1',
+      minimumAmountOut: '1',
+      tokenOutDecimals: 18,
+      recipient: '0x0000000000000000000000000000000000000005',
+      returnTo: '0x0000000000000000000000000000000000000006',
+      validUntil: '2026-01-01T00:00:00Z',
+      storeTo: '0x0000000000000000000000000000000000000007',
+      storeData: '0x',
+      feeAmount: '0',
+      signBy: '2025-12-31T23:59:00Z',
+      transferFee: transferFee,
+    );
+
 void main() {
+  group('refuseResume', () {
+    const String arc = '5042002';
+    String? resume(String amountIn, WirexTradeStep? next, WirexTradeQuote? held, {String chain = arc, String env = 'production'}) =>
+        refuseResume(environment: env, order: _order(WirexTradeSide.buy, amountIn, '1'), nextStep: next, heldQuote: held, chainId: chain);
+
+    test('checks the held quote of the same order, transfer fee included', () {
+      expect(resume('9990000', WirexTradeStep.fundRequest, _quote('9990000', '20000')), isNotNull);
+      expect(resume('9000000', WirexTradeStep.fundRequest, _quote('9000000', '20000')), isNull);
+    });
+
+    test('refuses an Arc buy with its funding ahead and no quote, as its transfer fee is not known', () {
+      expect(resume('9990000', WirexTradeStep.fundRequest, null), contains('transfer fee is not known'));
+      expect(resume('9990000', WirexTradeStep.fundExecute, _quote('9990000', '0', orderId: 'order-2')),
+          contains('transfer fee is not known'));
+    });
+
+    test('lets a Base buy, or a buy past its funding, resume on its own terms', () {
+      expect(resume('9990000', WirexTradeStep.fundRequest, null, chain: '8453'), isNull);
+      expect(resume('9990000', WirexTradeStep.awaitOrder, null), isNull);
+      expect(resume('10010000', WirexTradeStep.awaitOrder, null), isNotNull);
+    });
+
+    test('applies no cap off production', () {
+      expect(resume('99990000', WirexTradeStep.fundRequest, null, env: 'test'), isNull);
+    });
+  });
+
   group('refuseBuyAmount', () {
     test('lets a buy of up to 10 USD through on production', () {
       expect(refuseBuyAmount(environment: 'production', side: 'buy', amount: '10'), isNull);

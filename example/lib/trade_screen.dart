@@ -65,8 +65,16 @@ class _TradeScreenState extends State<TradeScreen> {
   String? _ordersLine;
   bool _ordersFailed = false;
 
-  /// Moves on each config change, so a read that started before it shows nothing.
-  int _ordersEpoch = 0;
+  /// Moves when the identity, chain, environment, company or host changes, so a call or a read that started
+  /// before shows nothing.
+  int _epoch = 0;
+
+  /// What the shown results belong to: see [TradeSession.resultsScopeOf].
+  String _scope = '';
+
+  /// Every quote this run made, in memory only, so Resume finds the quote of its own order: its transfer fee, and
+  /// the terms the SDK carries the order on with.
+  List<WirexTradeQuote> _madeQuotes = const <WirexTradeQuote>[];
 
   /// The trade the running call holds. The open orders read through it while the call runs: asking the session
   /// then could rebuild the trade under the call.
@@ -78,6 +86,7 @@ class _TradeScreenState extends State<TradeScreen> {
   @override
   void initState() {
     super.initState();
+    _scope = TradeSession.resultsScopeOf(LiveConfig.instance);
     LiveConfig.instance.credentialsRevision.addListener(_configChanged);
     if (widget.isShown) _ordersShown();
   }
@@ -100,11 +109,27 @@ class _TradeScreenState extends State<TradeScreen> {
     super.dispose();
   }
 
-  /// The old config's orders go: the list reads again when the screen is next on top.
+  /// A new identity, chain, environment, company or host: everything shown for the old one goes, and a call that
+  /// started before shows nothing. The list reads again when the screen is next on top. Any other Config edit
+  /// leaves the screen as it is.
   void _configChanged() {
+    final String scope = TradeSession.resultsScopeOf(LiveConfig.instance);
+    if (scope == _scope) return;
+    _scope = scope;
+    _epoch++;
     _orders.reset();
-    _ordersEpoch++;
     _update(() {
+      _account = null;
+      _catalog = const <WirexTradeCatalogItem>[];
+      _prices = null;
+      _chart = null;
+      _pricesLine = null;
+      _quote = null;
+      _quoteRefusal = null;
+      _madeQuotes = const <WirexTradeQuote>[];
+      _steps.clear();
+      _ended = null;
+      _status.clear();
       _open = const <WirexTradeOpenOrder>[];
       _ordersLine = null;
       _ordersFailed = false;
@@ -131,9 +156,14 @@ class _TradeScreenState extends State<TradeScreen> {
     if (mounted) setState(change);
   }
 
-  /// Runs one call with every button disabled, and shows its failure as one line in [panel].
-  Future<void> _run(String panel, String button, Future<String?> Function(WirexTrade trade) call) async {
+  /// Runs one call with every button disabled, and shows its failure as one line in [panel]. `live` turns false when
+  /// the identity, chain, environment, company or host changes: the call's result, steps and failure then go to the
+  /// log only. The screen stays busy until the call ends, so no other call rebuilds the trade under it.
+  Future<void> _run(String panel, String button, Future<String?> Function(WirexTrade trade, bool Function() live) call) async {
+    if (_busy) return;
     DiagLog.instance.tap('Trade: $button tapped');
+    final int at = _epoch;
+    bool live() => at == _epoch;
     _update(() {
       _busy = true;
       _status[panel] = '$button…';
@@ -141,32 +171,38 @@ class _TradeScreenState extends State<TradeScreen> {
     String? outcome;
     try {
       final WirexTrade trade = await _session.current();
+      // A change while the trade was built: the call would run for another identity.
+      if (!live()) throw const TradeUnavailable('the Config changed: tap again');
       _inUse = trade;
       // The login's own reason first: through the SDK it would read only as token_unavailable.
       await _session.login.accessToken();
-      outcome = await call(trade);
+      outcome = await call(trade, live);
     } catch (error) {
       outcome = tradeErrorLine(error);
       // The whole line, as the panel shows it: reason, step, route and HTTP status. It carries no key and no token.
       DiagLog.instance.err('Trade: $button failed: $outcome');
     }
     _inUse = null;
+    final bool shown = live();
+    if (!shown) DiagLog.instance.app('Trade: $button ended after a Config change, not shown');
     _update(() {
       _busy = false;
-      _status[panel] = outcome ?? '$button: done';
+      if (shown) _status[panel] = outcome ?? '$button: done';
     });
   }
 
-  void _onStep(WirexTradeStepEvent event) {
-    DiagLog.instance.sdk('Trade step ${event.step.wire} ${event.state.wire}'
-        '${event.status == null ? '' : ' status ${event.status}'}${event.reason == null ? '' : ' reason ${event.reason}'}');
-    _update(() => _steps[event.step] = event);
-    // A step of an order moves the order on: the list reads it again.
-    if (event.orderId != null) unawaited(_readOrders());
-  }
+  /// The steps of a call. After a Config change they go to the log only.
+  ValueChanged<WirexTradeStepEvent> _stepsFor(bool Function() live) => (WirexTradeStepEvent event) {
+        DiagLog.instance.sdk('Trade step ${event.step.wire} ${event.state.wire}'
+            '${event.status == null ? '' : ' status ${event.status}'}${event.reason == null ? '' : ' reason ${event.reason}'}');
+        if (!live()) return;
+        _update(() => _steps[event.step] = event);
+        // A step of an order moves the order on: the list reads it again.
+        if (event.orderId != null) unawaited(_readOrders());
+      };
 
   /// Runs Execute or Resume: the open orders read on their timer while it runs, and once more when it ends.
-  Future<void> _runTrade(String panel, String button, Future<String?> Function(WirexTrade trade) call) async {
+  Future<void> _runTrade(String panel, String button, Future<String?> Function(WirexTrade trade, bool Function() live) call) async {
     _trading = true;
     try {
       await _run(panel, button, call);
@@ -176,8 +212,9 @@ class _TradeScreenState extends State<TradeScreen> {
     }
   }
 
-  Future<void> _readAccount() => _run('Account', 'Read account', (WirexTrade trade) async {
+  Future<void> _readAccount() => _run('Account', 'Read account', (WirexTrade trade, bool Function() live) async {
         final WirexTradeAccount account = await trade.account();
+        if (!live()) return null;
         _update(() => _account = account);
         final WirexTradeMoney? cash = account.cash;
         DiagLog.instance.sdk('Trade: account chain ${account.chainId}, set up ${account.isSetUp ? 'yes' : 'no'}, '
@@ -198,10 +235,10 @@ class _TradeScreenState extends State<TradeScreen> {
     await _setUpAccountSigned();
   }
 
-  Future<void> _setUpAccountSigned() => _run('Account', 'Set up account', (WirexTrade trade) async {
+  Future<void> _setUpAccountSigned() => _run('Account', 'Set up account', (WirexTrade trade, bool Function() live) async {
         _update(_steps.clear);
-        final WirexTradeAccount account = await trade.setUpAccount(onStep: _onStep);
-        _update(() => _account = account);
+        final WirexTradeAccount account = await trade.setUpAccount(onStep: _stepsFor(live));
+        if (live()) _update(() => _account = account);
         return null;
       });
 
@@ -217,12 +254,20 @@ class _TradeScreenState extends State<TradeScreen> {
     );
   }
 
-  Future<void> _loadCatalog() => _run('Catalog', 'Load catalog', (WirexTrade trade) async {
+  Future<void> _loadCatalog() => _run('Catalog', 'Load catalog', (WirexTrade trade, bool Function() live) async {
         final List<WirexTradeCatalogItem> catalog = await trade.catalog();
-        // Prices are not part of the SDK: a failed read leaves the catalog as it is, and says which read failed.
-        final CatalogPrices found = await loadPrices(_http, await _marketRequest(), <({String symbol, String market})>[
-          for (final WirexTradeCatalogItem item in catalog) (symbol: item.symbol, market: item.market.wire),
-        ]);
+        if (!live()) return null;
+        // Prices are not part of the SDK: a failed read, or no BaaS API URL to read from, leaves the catalog as it
+        // is and says which read failed.
+        CatalogPrices found;
+        try {
+          found = await loadPrices(_http, await _marketRequest(), <({String symbol, String market})>[
+            for (final WirexTradeCatalogItem item in catalog) (symbol: item.symbol, market: item.market.wire),
+          ]);
+        } catch (error) {
+          found = CatalogPrices(const <String, MarketPrice>{}, <String>[tradeErrorLine(error)]);
+        }
+        if (!live()) return null;
         final int priced = found.prices.values.where((MarketPrice p) => p.price != null).length;
         if (found.problems.isEmpty) {
           DiagLog.instance.sdk('market: prices for $priced of ${catalog.length}');
@@ -254,12 +299,12 @@ class _TradeScreenState extends State<TradeScreen> {
           : (symbol: item.symbol, points: null, line: id == null ? 'no market data for ${item.symbol}' : 'loading the chart…');
     });
     if (price == null || id == null) return;
-    await _run('Chart', 'Chart ${item.symbol}', (WirexTrade trade) async {
+    await _run('Chart', 'Chart ${item.symbol}', (WirexTrade trade, bool Function() live) async {
       try {
         final List<PricePoint> points = await loadHistory(_http, await _marketRequest(), id, scale: price.scale);
-        _update(() => _chart = (symbol: item.symbol, points: points, line: null));
+        if (live()) _update(() => _chart = (symbol: item.symbol, points: points, line: null));
       } catch (error) {
-        _update(() => _chart = (symbol: item.symbol, points: null, line: 'chart: $error'));
+        if (live()) _update(() => _chart = (symbol: item.symbol, points: null, line: 'chart: $error'));
       }
       return '';
     });
@@ -279,10 +324,16 @@ class _TradeScreenState extends State<TradeScreen> {
     if (problem != null) {
       DiagLog.instance.tap('Trade: Get quote tapped');
       if (refusal != null) DiagLog.instance.app('Trade: quote refused by the cap');
-      _update(() => _status['Quote'] = problem!);
+      _update(() {
+        // A refused or incomplete ask leaves nothing to execute: the last quote was for other terms. Resume still
+        // finds it among the quotes this run made.
+        _quote = null;
+        _quoteRefusal = null;
+        _status['Quote'] = problem!;
+      });
       return;
     }
-    await _run('Quote', 'Get quote', (WirexTrade trade) async {
+    await _run('Quote', 'Get quote', (WirexTrade trade, bool Function() live) async {
       _update(() {
         _quote = null;
         _quoteRefusal = null;
@@ -292,11 +343,14 @@ class _TradeScreenState extends State<TradeScreen> {
       DiagLog.instance.sdk('Trade: quote order ${shortId(quote.orderId)} in ${quote.amountIn}/${quote.tokenInDecimals} '
           'out ${quote.estimatedAmountOut} min ${quote.minimumAmountOut}/${quote.tokenOutDecimals} fee ${quote.feeAmount} '
           'transfer ${quote.transferFee ?? '-'} ${quote.executionMethod} until ${quote.validUntil}');
-      // SECURITY: cap point 2, the quote's worth; a refused quote leaves Execute disabled.
-      final String? capped = refuseWorth(environment: _environment, cents: quoteWorthCents(quote));
+      if (!live()) return null;
+      // SECURITY: cap point 2, the quote's worth in the environment its trade was built for; a refused quote leaves
+      // Execute disabled.
+      final String? capped = refuseWorth(environment: _session.environment, cents: quoteWorthCents(quote));
       _update(() {
         _quote = quote;
         _quoteRefusal = capped;
+        _madeQuotes = <WirexTradeQuote>[..._madeQuotes.where((WirexTradeQuote q) => q.orderId != quote.orderId), quote];
       });
       if (capped != null) DiagLog.instance.app('Trade: quote refused by the cap');
       return capped;
@@ -314,13 +368,13 @@ class _TradeScreenState extends State<TradeScreen> {
       _update(() => _status['Trade'] = capped);
       return;
     }
-    await _runTrade('Trade', 'Execute', (WirexTrade trade) async {
+    await _runTrade('Trade', 'Execute', (WirexTrade trade, bool Function() live) async {
       _update(() {
         _steps.clear();
         _ended = null;
       });
-      final WirexTradeOrder order = await trade.execute(quote, onStep: _onStep);
-      _update(() => _ended = order);
+      final WirexTradeOrder order = await trade.execute(quote, onStep: _stepsFor(live));
+      if (live()) _update(() => _ended = order);
       DiagLog.instance.sdk('Trade: order ended ${order.status}');
       return 'order ${order.status}';
     });
@@ -332,7 +386,7 @@ class _TradeScreenState extends State<TradeScreen> {
   Future<void> _readOrders({bool manual = false}) async {
     if (manual) DiagLog.instance.tap('Trade: Load open orders tapped');
     if (!_orders.begin()) return;
-    final int epoch = _ordersEpoch;
+    final int at = _epoch;
     _update(() {});
     int? listed;
     String? line;
@@ -343,7 +397,7 @@ class _TradeScreenState extends State<TradeScreen> {
       if (trade != null) {
         await _session.login.accessToken();
         final List<WirexTradeOpenOrder> open = await trade.openOrders();
-        if (epoch == _ordersEpoch) {
+        if (at == _epoch) {
           listed = open.length;
           line = OpenOrdersRefresh.readLine(open.length, DateTime.now());
           final String? logged = _orders.logLine(
@@ -369,7 +423,7 @@ class _TradeScreenState extends State<TradeScreen> {
     }
     final bool again = _orders.end(listed: listed);
     _update(() {
-      if (line != null && epoch == _ordersEpoch) {
+      if (line != null && at == _epoch) {
         _ordersLine = line;
         _ordersFailed = failed;
       }
@@ -379,21 +433,28 @@ class _TradeScreenState extends State<TradeScreen> {
 
   Future<void> _resume(WirexTradeOpenOrder order) async {
     if (_refuseReadOnly('Open orders')) return;
-    // SECURITY: cap point 4, the open order's own terms, before Resume.
-    final String? capped = refuseWorth(environment: _environment, cents: orderWorthCents(order));
+    final WirexTradeQuote? quote = _madeQuoteFor(order.orderId);
+    // SECURITY: cap point 4, before Resume: the quote that made the order, transfer fee included, or the order's own
+    // terms when its funding is behind it (see refuseResume).
+    final String? capped = refuseResume(
+      environment: _environment,
+      order: order,
+      nextStep: order.nextStep,
+      heldQuote: quote,
+      chainId: TradeIdentity.from(LiveConfig.instance.credential).chainId,
+    );
     if (capped != null) {
       DiagLog.instance.app('Trade: resume refused by the cap');
       _update(() => _status['Open orders'] = capped);
       return;
     }
-    final WirexTradeQuote? quote = _quote?.orderId == order.orderId ? _quote : null;
-    await _runTrade('Open orders', 'Resume', (WirexTrade trade) async {
+    await _runTrade('Open orders', 'Resume', (WirexTrade trade, bool Function() live) async {
       _update(() {
         _steps.clear();
         _ended = null;
       });
-      final WirexTradeOrder ended = await trade.resume(order.orderId, quote: quote, onStep: _onStep);
-      _update(() => _ended = ended);
+      final WirexTradeOrder ended = await trade.resume(order.orderId, quote: quote, onStep: _stepsFor(live));
+      if (live()) _update(() => _ended = ended);
       DiagLog.instance.sdk('Trade: order ended ${ended.status}');
       return 'order ${ended.status}';
     });
@@ -568,6 +629,14 @@ class _TradeScreenState extends State<TradeScreen> {
     ];
   }
 
+  /// The quote this run made for [orderId], or null.
+  WirexTradeQuote? _madeQuoteFor(String orderId) {
+    for (final WirexTradeQuote made in _madeQuotes) {
+      if (made.orderId == orderId) return made;
+    }
+    return null;
+  }
+
   /// One row of the list: the symbol, the market, the price and the 24-hour change.
   Widget _symbolRow(WirexTradeCatalogItem item) {
     final MarketPrice? price = _prices?[marketSymbol(item.symbol)];
@@ -581,7 +650,8 @@ class _TradeScreenState extends State<TradeScreen> {
         onTap: _busy ? null : () => _pick(item),
         child: Semantics(
           button: true,
-          label: '${item.symbol} ${item.market.wire}',
+          // The row's own texts are replaced, so the label carries all of them: a screen reader reads the numbers too.
+          label: '${item.symbol} ${item.market.wire}, ${showPrice(price?.price)}, ${showChange(change)}',
           excludeSemantics: true,
           child: Padding(
             padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 10),
@@ -781,7 +851,9 @@ class _PriceChart extends StatelessWidget {
     final String change = showChange(summary.changePct);
     final Color color = (summary.changePct ?? 0) < 0 ? Colors.pinkAccent : Colors.green;
     return Semantics(
-      label: '$symbol $chartDays days $change',
+      // The texts below are replaced, so the label carries them: the change, and the low, high and last prices.
+      label: '$symbol $chartDays days $change, low ${showPrice(summary.low)}, high ${showPrice(summary.high)}, '
+          'last ${showPrice(summary.last)}',
       excludeSemantics: true,
       child: Padding(
         padding: const EdgeInsets.only(top: 10),

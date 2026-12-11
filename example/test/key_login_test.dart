@@ -126,4 +126,13 @@ void main() {
           .having((KeyLoginException e) => e.message, 'message', 'login refused: HTTP 401 ErrorExpired nonce')),
     );
   });
+
+  test('two callers at once share one login: the nonce is single-use and the route is rate-limited', () async {
+    final KeyLogin login = KeyLogin(
+        client: answering(200, <String, Object?>{'access_token': 'fake-token', 'expires_at': 1700003600}),
+        clock: () => now);
+    final List<String> tokens = await Future.wait(<Future<String>>[login.accessToken(), login.accessToken()]);
+    expect(tokens, <String>['fake-token', 'fake-token']);
+    expect(requests, hasLength(1));
+  });
 }

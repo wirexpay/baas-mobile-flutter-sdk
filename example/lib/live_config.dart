@@ -434,6 +434,15 @@ String shownConfigValue(String key, String value) {
     }
     return '<${value.length} chars, not a JWT>$spaces';
   }
+  // A checkout token is a secret whatever its shape: its length only.
+  if (lower.contains('checkouttoken')) return '<${value.length} chars>$spaces';
+  // The 3DS URL carries the backend's session in its query: its origin only, as the 3DS screen logs it.
+  if (lower.contains('threedsurl')) {
+    final Uri? uri = Uri.tryParse(trimmed);
+    return '${uri == null || !uri.hasScheme ? '<not a url>' : uri.origin} (${value.length} chars)$spaces';
+  }
+  // Personal data: its length only.
+  if (lower.contains('email') || lower.contains('cardholder')) return '<${value.length} chars>$spaces';
   final String shown = trimmed
       .replaceAllMapped(RegExp(r'0x[0-9a-fA-F]{40}'), (Match m) => '${m[0]!.substring(0, 6)}…${m[0]!.substring(38)}')
       .replaceAllMapped(RegExp(r'[A-Za-z0-9+/_=-]{48,}'), (Match m) => '<token ${m[0]!.length} chars>');

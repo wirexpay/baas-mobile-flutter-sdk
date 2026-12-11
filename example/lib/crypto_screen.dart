@@ -14,6 +14,7 @@ import 'live_config.dart';
 import 'trade_error_line.dart';
 import 'trade_guard.dart' show formatUnits, shortId, typedAmount;
 import 'trade_identity.dart';
+import 'trade_session.dart' show TradeSession, TradeUnavailable;
 
 const List<String> _networks = <String>[
   'ARC', 'BASE', 'ETHEREUM', 'ARBITRUM', 'OPTIMISM', 'AVALANCHE', 'MATIC_POS', 'BINANCE', 'TRON', 'SOLANA',
@@ -57,9 +58,17 @@ class _CryptoScreenState extends State<CryptoScreen> {
   List<WirexPendingSend>? _pending;
   WirexDepositAddress? _deposit;
 
+  /// Moves when the identity, chain, environment, company or host changes, so a call that started before shows
+  /// nothing and holds no quote.
+  int _epoch = 0;
+
+  /// What the shown results belong to: see [TradeSession.resultsScopeOf].
+  String _scope = '';
+
   @override
   void initState() {
     super.initState();
+    _scope = TradeSession.resultsScopeOf(LiveConfig.instance);
     LiveConfig.instance.credentialsRevision.addListener(_configChanged);
   }
 
@@ -73,8 +82,23 @@ class _CryptoScreenState extends State<CryptoScreen> {
     super.dispose();
   }
 
+  /// A new identity, chain, environment, company or host: everything shown for the old one goes, its quotes
+  /// with it, and a call that started before shows nothing. Any other Config edit only redraws.
   void _configChanged() {
-    if (mounted) setState(() {});
+    final String scope = TradeSession.resultsScopeOf(LiveConfig.instance);
+    if (scope == _scope) {
+      if (mounted) setState(() {});
+      return;
+    }
+    _scope = scope;
+    _epoch++;
+    _update(() {
+      _engine = null;
+      _balances = _quote = _result = _delivery = _pending = _deposit = null;
+      _held = const <WirexSendQuote>[];
+      _steps.clear();
+      _status.clear();
+    });
   }
 
   void _update(VoidCallback change) {
@@ -91,9 +115,15 @@ class _CryptoScreenState extends State<CryptoScreen> {
     return refuseSend(environment: _environment, symbol: _token.text, cents: sendTextCents(amount));
   }
 
-  /// Runs one call with every button disabled, and shows its failure as one line in [panel].
-  Future<void> _run(String panel, String button, Future<String?> Function(WirexCrypto crypto) call) async {
+  /// Runs one call with every button disabled, and shows its failure as one line in [panel]. The call gets the
+  /// environment its instance was built for, which the caps read. `live` turns false when the identity, chain,
+  /// environment, company or host changes: the call's result, steps and failure then go to the log only. The screen
+  /// stays busy until the call ends, so no other call rebuilds the instance under it.
+  Future<void> _run(String panel, String button, Future<String?> Function(WirexCrypto crypto, String env, bool Function() live) call) async {
+    if (_busy) return;
     DiagLog.instance.tap('Crypto: $button tapped');
+    final int at = _epoch;
+    bool live() => at == _epoch;
     _update(() {
       _busy = true;
       _status[panel] = '$button…';
@@ -101,6 +131,9 @@ class _CryptoScreenState extends State<CryptoScreen> {
     String? outcome;
     try {
       final WirexCrypto crypto = await _session.current();
+      // A change while the instance was built: the call would run for another identity.
+      if (!live()) throw const TradeUnavailable('the Config changed: tap again');
+      final String env = _session.environment;
       if (!identical(crypto, _engine)) {
         // A new instance for a new config: what the old one quoted is not this account's.
         _update(() {
@@ -112,25 +145,29 @@ class _CryptoScreenState extends State<CryptoScreen> {
       }
       // The login's own reason first: through the SDK it would read only as token_unavailable.
       await _session.login.accessToken();
-      outcome = await call(crypto);
+      outcome = await call(crypto, env, live);
     } catch (error) {
       outcome = tradeErrorLine(error);
       // The whole line, as the panel shows it: reason, step, route and HTTP status. It carries no key and no token.
       DiagLog.instance.err('Crypto: $button failed: $outcome');
     }
+    final bool shown = live();
+    if (!shown) DiagLog.instance.app('Crypto: $button ended after a Config change, not shown');
     _update(() {
       _busy = false;
-      _status[panel] = outcome ?? '$button: done';
+      if (shown) _status[panel] = outcome ?? '$button: done';
     });
   }
 
-  void _onStep(WirexCryptoStepEvent event) {
-    DiagLog.instance.sdk('Crypto step ${event.step.wire} ${event.state.wire}${event.reason == null ? '' : ' reason ${event.reason}'}');
-    _update(() => _steps.add(event));
-  }
+  /// The steps of a call. After a Config change they go to the log only.
+  ValueChanged<WirexCryptoStepEvent> _stepsFor(bool Function() live) => (WirexCryptoStepEvent event) {
+        DiagLog.instance.sdk('Crypto step ${event.step.wire} ${event.state.wire}${event.reason == null ? '' : ' reason ${event.reason}'}');
+        if (live()) _update(() => _steps.add(event));
+      };
 
-  Future<void> _readBalances() => _run('Balances', 'Read balances', (WirexCrypto crypto) async {
+  Future<void> _readBalances() => _run('Balances', 'Read balances', (WirexCrypto crypto, String env, bool Function() live) async {
         final List<WirexCryptoBalance> rows = await crypto.balances();
+        if (!live()) return null;
         _update(() => _balances = rows);
         DiagLog.instance.sdk('Crypto: ${rows.length} balances: ${rows.map((WirexCryptoBalance r) => r.symbol).join(', ')}');
         return rows.isEmpty ? 'no balances' : null;
@@ -140,10 +177,14 @@ class _CryptoScreenState extends State<CryptoScreen> {
     final String? refusal = _amountRefusal;
     if (refusal != null) {
       DiagLog.instance.app('Crypto: quote refused by the cap');
-      _update(() => _status['Send'] = 'Get quote $refusal');
+      _update(() {
+        // A refused ask leaves nothing to send: the last quote was for other terms. Resume still finds it.
+        _quote = null;
+        _status['Send'] = 'Get quote $refusal';
+      });
       return;
     }
-    await _run('Send', 'Get quote', (WirexCrypto crypto) async {
+    await _run('Send', 'Get quote', (WirexCrypto crypto, String env, bool Function() live) async {
       _update(() => _quote = null);
       final String typed = _amount.text.trim();
       final String amount = typedAmount(typed);
@@ -158,6 +199,7 @@ class _CryptoScreenState extends State<CryptoScreen> {
       );
       DiagLog.instance.sdk('Crypto: quote ${shortId(made.sendId)} rail ${made.rail.wire} amount ${made.amount} fee ${made.fee} '
           'arrives ${made.arrives} pays ${made.payUnits}${made.unwrap == null ? '' : ' unwrapping'} until ${made.validUntil}');
+      if (!live()) return null;
       _update(() {
         _quote = made;
         _held = <WirexSendQuote>[..._held.where((WirexSendQuote q) => q.sendId != made.sendId), made];
@@ -166,12 +208,14 @@ class _CryptoScreenState extends State<CryptoScreen> {
     });
   }
 
-  /// The cap on [quote] at Send and Resume, against a fresh balances read.
-  Future<String?> _capRefusal(WirexCrypto crypto, WirexSendQuote quote) async {
-    if (_environment != 'production') return null;
+  /// The cap on [quote] at Send and Resume, against a fresh balances read, in [env], the environment the instance
+  /// was built for. A Config change during the read stops the call before it sends.
+  Future<String?> _capRefusal(WirexCrypto crypto, String env, WirexSendQuote quote, bool Function() live) async {
+    if (env != 'production') return null;
     final List<WirexCryptoBalance> rows = await crypto.balances();
+    if (!live()) return 'the Config changed while the balances were read: nothing was sent';
     _update(() => _balances = rows);
-    return refuseQuotedSend(environment: _environment, quote: quote, balances: rows);
+    return refuseQuotedSend(environment: env, quote: quote, balances: rows);
   }
 
   /// A pasted bearer with no key reads only: anything that signs is refused before the SDK is asked.
@@ -186,9 +230,9 @@ class _CryptoScreenState extends State<CryptoScreen> {
     final WirexSendQuote? quote = _quote;
     if (quote == null) return;
     if (_refuseReadOnly('Send')) return;
-    await _run('Send', 'Send', (WirexCrypto crypto) async {
+    await _run('Send', 'Send', (WirexCrypto crypto, String env, bool Function() live) async {
       // SECURITY: cap point 2, at the tap, on what leaves for the quote send is handed.
-      final String? refusal = await _capRefusal(crypto, quote);
+      final String? refusal = await _capRefusal(crypto, env, quote, live);
       if (refusal != null) {
         DiagLog.instance.app('Crypto: send refused by the cap');
         return refusal;
@@ -197,8 +241,8 @@ class _CryptoScreenState extends State<CryptoScreen> {
         _steps.clear();
         _result = _delivery = null;
       });
-      final WirexSendResult result = await crypto.send(quote, onStep: _onStep);
-      _update(() => _result = result);
+      final WirexSendResult result = await crypto.send(quote, onStep: _stepsFor(live));
+      if (live()) _update(() => _result = result);
       DiagLog.instance.sdk('Crypto: sent ${shortId(result.sendId)} rail ${result.rail.wire}'
           '${result.transactionHash == null ? '' : ' tx ${shortId(result.transactionHash!)}'}');
       return null;
@@ -208,16 +252,18 @@ class _CryptoScreenState extends State<CryptoScreen> {
   Future<void> _checkDelivery() async {
     final WirexSendResult? result = _result;
     if (result == null) return;
-    await _run('Send', 'Check delivery', (WirexCrypto crypto) async {
+    await _run('Send', 'Check delivery', (WirexCrypto crypto, String env, bool Function() live) async {
       final WirexSendStatus status = await crypto.sendStatus(result);
+      if (!live()) return null;
       _update(() => _delivery = status);
       DiagLog.instance.sdk('Crypto: delivery ${status.state.wire}');
       return null;
     });
   }
 
-  Future<void> _loadPending() => _run('Pending', 'Load pending', (WirexCrypto crypto) async {
+  Future<void> _loadPending() => _run('Pending', 'Load pending', (WirexCrypto crypto, String env, bool Function() live) async {
         final List<WirexPendingSend> rows = await crypto.pendingSends();
+        if (!live()) return null;
         _update(() => _pending = rows);
         return '${rows.length} pending';
       });
@@ -235,9 +281,9 @@ class _CryptoScreenState extends State<CryptoScreen> {
     await _resumeSigned(held);
   }
 
-  Future<void> _resumeSigned(WirexSendQuote held) => _run('Pending', 'Resume', (WirexCrypto crypto) async {
+  Future<void> _resumeSigned(WirexSendQuote held) => _run('Pending', 'Resume', (WirexCrypto crypto, String env, bool Function() live) async {
         // SECURITY: cap point 3, a resume still sends the execute, so the held quote is capped again.
-        final String? refusal = await _capRefusal(crypto, held);
+        final String? refusal = await _capRefusal(crypto, env, held, live);
         if (refusal != null) {
           DiagLog.instance.app('Crypto: resume refused by the cap');
           return refusal;
@@ -246,14 +292,16 @@ class _CryptoScreenState extends State<CryptoScreen> {
           _steps.clear();
           _result = _delivery = null;
         });
-        final WirexSendResult result = await crypto.resumeSend(held.sendId, held, onStep: _onStep);
-        _update(() => _result = result);
+        final WirexSendResult result = await crypto.resumeSend(held.sendId, held, onStep: _stepsFor(live));
+        if (live()) _update(() => _result = result);
         return null;
       });
 
-  Future<void> _getDeposit() => _run('Deposit', 'Get deposit address', (WirexCrypto crypto) async {
+  Future<void> _getDeposit() => _run('Deposit', 'Get deposit address', (WirexCrypto crypto, String env, bool Function() live) async {
         _update(() => _deposit = null);
         final WirexDepositAddress deposit = await crypto.depositAddress(family: _family);
+        // SECURITY: an address read for the old identity is never shown under the new one.
+        if (!live()) return null;
         _update(() => _deposit = deposit);
         DiagLog.instance.sdk('Crypto: deposit ${deposit.family} with ${deposit.networks.length} networks');
         return null;

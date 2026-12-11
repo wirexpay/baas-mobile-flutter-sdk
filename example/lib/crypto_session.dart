@@ -34,6 +34,11 @@ class CryptoSession {
   final CryptoFactory _create;
   WirexCrypto? _crypto;
   String _key = '';
+  bool _testMode = true;
+
+  /// The environment the instance [current] answered was built for. The caps read it, not the Config, which can
+  /// change while a call runs.
+  String get environment => _testMode ? 'test' : 'production';
 
   /// The instance for the config as it stands, rebuilt when its key changed. Call it only between calls.
   Future<WirexCrypto> current() async {
@@ -55,6 +60,7 @@ class CryptoSession {
     );
     _crypto = crypto;
     _key = key;
+    _testMode = config.isTestMode;
     DiagLog.instance.sdk('crypto created (testMode=${config.isTestMode}, chainId ${chainId.length} chars)');
     return crypto;
   }

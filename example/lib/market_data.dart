@@ -281,13 +281,19 @@ Uri marketUri(MarketRequest request, String path, List<(String, String)> query) 
   return Uri.parse('$base$path${search.isEmpty ? '' : '?$search'}');
 }
 
+/// How long one market read may take before it counts as failed.
+const Duration marketTimeout = Duration(seconds: 20);
+
 Future<Object?> _getJson(http.Client client, MarketRequest request, String path, List<(String, String)> query,
     {String? chainId}) async {
   final String chain = chainId ?? request.chainId;
+  // A read that never ends would hold Load catalog and the chart: it fails after [marketTimeout] instead.
   final http.Response response = await client.get(marketUri(request, path, query), headers: <String, String>{
     'Authorization': 'Bearer ${request.bearer}',
     if (chain.isNotEmpty) 'X-Chain-Id': chain,
-  });
+  }).timeout(marketTimeout,
+      onTimeout: () => throw MarketException(
+          'GET ${path.replaceFirst('/api/v1', '')}: no answer in ${marketTimeout.inSeconds} s'));
   Object? body;
   try {
     body = jsonDecode(response.body);

@@ -35,6 +35,18 @@ void main() {
     config.resetAppearance();
   });
 
+  group('shownConfigValue', () {
+    test('a checkout token, an email and a cardholder name show by length only, a 3DS URL by its origin', () {
+      expect(shownConfigValue('checkoutToken', 'fake-short-token'), '<16 chars>');
+      expect(shownConfigValue('email', 'user@example.com'), '<16 chars>');
+      expect(shownConfigValue('cardholderName', 'Test Holder'), '<11 chars>');
+      final String shown = shownConfigValue('threeDsUrl', 'https://3ds.example.invalid/challenge/abc?session=fake-session#frag');
+      expect(shown, startsWith('https://3ds.example.invalid'));
+      expect(shown, isNot(contains('fake-session')));
+      expect(shown, isNot(contains('challenge')));
+    });
+  });
+
   group('applyCredentials', () {
     test('merges the keys it is given', () {
       expect(config.applyCredentials('{"bearer":"b1","cardId":"c1"}'), isA<ConfigMerged>());

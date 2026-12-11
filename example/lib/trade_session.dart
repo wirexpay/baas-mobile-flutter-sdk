@@ -44,10 +44,33 @@ class TradeSession {
   final TradeFactory _create;
   WirexTrade? _trade;
   String _key = '';
+  bool _testMode = true;
+
+  /// The environment the trade [current] answered was built for. The caps read it, not the Config, which can
+  /// change while a call runs.
+  String get environment => _testMode ? 'test' : 'production';
 
   /// The key a `WirexTrade` is built for: test mode, chain and the signer's address.
   static String keyFor({required bool testMode, required String chainId, required String address}) =>
       '$testMode|$chainId|$address';
+
+  /// What a screen's shown results belong to: the engine's key, and the company and host its login names. A screen
+  /// clears what it shows, and drops what a running call answers, when this changes.
+  static String resultsScopeOf(LiveConfig config) =>
+      '${scopeOf(config)}|${config.credential('companyId')}|${config.credential('baasApiUrl')}';
+
+  /// The key [current] would build for, or `''` when the Config names no signer or chain. Builds nothing.
+  static String scopeOf(LiveConfig config) {
+    try {
+      final (:WirexTradeSigner signer, :TradeIdentity identity) = identityOrThrow(config);
+      return keyFor(
+          testMode: config.isTestMode,
+          chainId: identity.chainId,
+          address: '${signer.address}|${identity.readOnly ? 'read-only' : 'key'}');
+    } on TradeUnavailable {
+      return '';
+    }
+  }
 
   /// The Config screen's signer and chain, or why there is none. Names fields, never values.
   static ({WirexTradeSigner signer, TradeIdentity identity}) identityOrThrow(LiveConfig config) {
@@ -93,6 +116,7 @@ class TradeSession {
     );
     _trade = trade;
     _key = key;
+    _testMode = config.isTestMode;
     DiagLog.instance.sdk('trade created (testMode=${config.isTestMode}, chainId ${chainId.length} chars)');
     return trade;
   }

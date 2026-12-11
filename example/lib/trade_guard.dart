@@ -47,6 +47,40 @@ String? refuseWorth({required String environment, required BigInt? cents}) {
   return cents > BigInt.from(productionCapUsd * 100) ? _overCap : null;
 }
 
+/// The steps of an open buy before its funding: the funding still takes `amountIn` and, on Arc, the transfer fee.
+const Set<WirexTradeStep> _beforeFunding = <WirexTradeStep>{
+  WirexTradeStep.store,
+  WirexTradeStep.submit,
+  WirexTradeStep.fundRequest,
+  WirexTradeStep.fundExecute,
+};
+
+/// Base, where a buy's funding is a plain transfer with no fee.
+const String _baseChainId = '8453';
+
+const String _feeUnknown =
+    "$_overCap, and this order's transfer fee is not known: resume it with the quote that made it, in the same run";
+
+/// Before Resume. An open order carries no transfer fee, so the quote that made the order, when this run holds it,
+/// is checked instead, fee included. Without that quote, a production buy whose funding is still ahead on Arc is
+/// refused: the CCTP fee the funding adds cannot be read from the order.
+String? refuseResume({
+  required String environment,
+  required WirexTradeOrder order,
+  required WirexTradeStep? nextStep,
+  required WirexTradeQuote? heldQuote,
+  required String chainId,
+}) {
+  if (environment != 'production') return null;
+  if (heldQuote != null && heldQuote.orderId == order.orderId) {
+    return refuseWorth(environment: environment, cents: quoteWorthCents(heldQuote));
+  }
+  final String? refusal = refuseWorth(environment: environment, cents: orderWorthCents(order));
+  if (refusal != null) return refusal;
+  final bool fundingAhead = order.side == WirexTradeSide.buy && nextStep != null && _beforeFunding.contains(nextStep);
+  return fundingAhead && chainId.trim() != _baseChainId ? _feeUnknown : null;
+}
+
 /// The quote's worth, as the quote and Execute check it.
 BigInt? quoteWorthCents(WirexTradeQuote quote) => worthCents(
       side: quote.side,
