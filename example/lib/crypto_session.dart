@@ -45,23 +45,28 @@ class CryptoSession {
     final LiveConfig config = LiveConfig.instance;
     final (:WirexTradeSigner signer, :TradeIdentity identity) = TradeSession.identityOrThrow(config);
     final String chainId = identity.chainId;
-    final String key = TradeSession.keyFor(
-        testMode: config.isTestMode, chainId: chainId, address: '${signer.address}|${identity.readOnly ? 'read-only' : 'key'}');
+    // Everything the instance is built from is read once, before the await below: a Config change during the dispose
+    // cannot mix one environment's host with another's bearer. The company, the host and the bearer the token provider
+    // keeps are part of the key, as for the trade.
+    final bool testMode = config.isTestMode;
+    final LoginSnapshot snapshot = LoginSnapshot.of(config);
+    final String key = '${TradeSession.keyFor(testMode: testMode, chainId: chainId, address: '${signer.address}|${identity.readOnly ? 'read-only' : 'key'}')}'
+        '|${snapshot.binding}';
     final WirexCrypto? existing = _crypto;
     if (existing != null && key == _key) return existing;
     _crypto = null;
     _key = '';
     if (existing != null) await existing.dispose();
     final WirexCrypto crypto = await _create(
-      testMode: config.isTestMode,
+      testMode: testMode,
       chainId: chainId,
-      tokenProvider: login,
+      tokenProvider: BoundTokenProvider(login, snapshot),
       signer: signer,
     );
     _crypto = crypto;
     _key = key;
-    _testMode = config.isTestMode;
-    DiagLog.instance.sdk('crypto created (testMode=${config.isTestMode}, chainId ${chainId.length} chars)');
+    _testMode = testMode;
+    DiagLog.instance.sdk('crypto created (testMode=$testMode, chainId ${chainId.length} chars)');
     return crypto;
   }
 

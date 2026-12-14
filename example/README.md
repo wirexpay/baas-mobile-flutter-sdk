@@ -55,7 +55,9 @@ The field contract is the same across the React Native / iOS / Android examples 
 ## Run a trade or a send
 
 The Trade and Crypto screens sign with a test user's exported private key. Use a test user only, and keep
-amounts small: on `production` each screen refuses a trade or a send worth more than 10 USD.
+amounts small: on `production` each screen refuses a trade or a send worth more than 10 USD. On Arc the SDK
+reads Circle's fee again when it funds a buy, up to 5 USDC, so the Trade cap counts that largest fee: a production
+buy on Arc is at most 5 USD.
 
 The Crypto screen counts a send at its amount, then at what leaves with the fee, at `Send` and `Resume`.
 USDC, USDT and WUSD count at face value, EURC and WEUR at 1.25 USD, and any other token is refused.
@@ -63,7 +65,8 @@ It holds its quotes in memory only. After a restart, `Load pending` still lists 
 with no held quote shows "no quote held for this send" and cannot resume.
 
 Fill in `environment`, `chainId`, `companyId`, `baasApiUrl` and `ownerKey` on the Config screen. The key
-stays in memory only. A seed link fills every field but `ownerKey`.
+stays in memory only. A seed link fills every field but `ownerKey`. A change on the Config screen builds a new
+`WirexTrade` and `WirexCrypto`; a call that still runs keeps the bearer, the host and the key it started with.
 
 The app gets its bearer from the key. It signs the login message and calls
 `POST /api/v1/user/authorize` at `baasApiUrl`, which must be set. A `bearer` pasted on the Config screen

@@ -74,9 +74,20 @@ void main() {
     expect(made, isEmpty);
   });
 
-  test('the Trade and Crypto screens share one login', () async {
-    await session().current();
-    expect(made.single.tokenProvider, same(exampleLogin));
+  test('the Trade and Crypto screens share one login, each instance bound to its Config values', () async {
+    config.setCredential('bearer', 'fake-bearer-a');
+    final CryptoSession cryptos = session();
+    await cryptos.current();
+    final WirexCryptoTokenProvider provider = made.single.tokenProvider;
+    expect(provider, isA<BoundTokenProvider>());
+    expect((provider as BoundTokenProvider).login, same(exampleLogin));
     expect(TradeSession().login, same(exampleLogin));
+    // A call that still runs after a Config change sends the bearer its instance was built with.
+    config.setCredential('bearer', 'fake-bearer-b');
+    expect(await provider.accessToken(), 'fake-bearer-a');
+    // A new bearer builds a new instance.
+    await cryptos.current();
+    expect(made, hasLength(2));
+    expect(await made.last.tokenProvider.accessToken(), 'fake-bearer-b');
   });
 }

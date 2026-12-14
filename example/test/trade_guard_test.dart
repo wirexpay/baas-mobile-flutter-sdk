@@ -68,19 +68,21 @@ void main() {
     String? resume(String amountIn, WirexTradeStep? next, WirexTradeQuote? held, {String chain = arc, String env = 'production'}) =>
         refuseResume(environment: env, order: _order(WirexTradeSide.buy, amountIn, '1'), nextStep: next, heldQuote: held, chainId: chain);
 
-    test('checks the held quote of the same order, transfer fee included', () {
-      expect(resume('9990000', WirexTradeStep.fundRequest, _quote('9990000', '20000')), isNotNull);
-      expect(resume('9000000', WirexTradeStep.fundRequest, _quote('9000000', '20000')), isNull);
+    test("reserves Circle's largest fee while an Arc funding is ahead, with or without the held quote", () {
+      expect(resume('5000000', WirexTradeStep.fundRequest, _quote('5000000', '20000')), isNull);
+      expect(resume('5000001', WirexTradeStep.fundRequest, _quote('5000001', '20000')), contains('largest fee'));
+      expect(resume('5000000', WirexTradeStep.store, null), isNull);
+      expect(resume('9990000', WirexTradeStep.fundExecute, _quote('9990000', '0', orderId: 'order-2')), contains('largest fee'));
     });
 
-    test('refuses an Arc buy with its funding ahead and no quote, as its transfer fee is not known', () {
-      expect(resume('9990000', WirexTradeStep.fundRequest, null), contains('transfer fee is not known'));
-      expect(resume('9990000', WirexTradeStep.fundExecute, _quote('9990000', '0', orderId: 'order-2')),
-          contains('transfer fee is not known'));
+    test('checks the held quote of the same order on Base, transfer fee included', () {
+      expect(resume('9990000', WirexTradeStep.fundRequest, _quote('9990000', '20000'), chain: '8453'), isNotNull);
+      expect(resume('9000000', WirexTradeStep.fundRequest, _quote('9000000', '20000'), chain: '8453'), isNull);
     });
 
     test('lets a Base buy, or a buy past its funding, resume on its own terms', () {
       expect(resume('9990000', WirexTradeStep.fundRequest, null, chain: '8453'), isNull);
+      expect(resume('9990000', WirexTradeStep.fundRequest, null, chain: '08453'), isNull);
       expect(resume('9990000', WirexTradeStep.awaitOrder, null), isNull);
       expect(resume('10010000', WirexTradeStep.awaitOrder, null), isNotNull);
     });
@@ -91,25 +93,43 @@ void main() {
   });
 
   group('refuseBuyAmount', () {
-    test('lets a buy of up to 10 USD through on production', () {
-      expect(refuseBuyAmount(environment: 'production', side: 'buy', amount: '10'), isNull);
-      expect(refuseBuyAmount(environment: 'production', side: 'buy', amount: '9.999999'), isNull);
+    const String base = '8453';
+    const String arc = '5042002';
+    test('lets a buy of up to 10 USD through on production on Base', () {
+      expect(refuseBuyAmount(environment: 'production', side: 'buy', amount: '10', chainId: base), isNull);
+      expect(refuseBuyAmount(environment: 'production', side: 'buy', amount: '9.999999', chainId: base), isNull);
     });
 
     test('refuses more than 10 USD on production', () {
-      expect(refuseBuyAmount(environment: 'production', side: 'buy', amount: '10.000001'), contains('at most 10 USD'));
-      expect(refuseBuyAmount(environment: 'production', side: 'buy', amount: '250'), contains('at most 10 USD'));
+      expect(refuseBuyAmount(environment: 'production', side: 'buy', amount: '10.000001', chainId: base), contains('at most 10 USD'));
+      expect(refuseBuyAmount(environment: 'production', side: 'buy', amount: '250', chainId: base), contains('at most 10 USD'));
+    });
+
+    test("reserves Circle's largest fee on Arc, and reads the chain as a number", () {
+      expect(refuseBuyAmount(environment: 'production', side: 'buy', amount: '5', chainId: arc), isNull);
+      expect(refuseBuyAmount(environment: 'production', side: 'buy', amount: '5.01', chainId: arc), contains('largest fee'));
+      expect(refuseBuyAmount(environment: 'production', side: 'buy', amount: '10', chainId: '08453'), isNull);
     });
 
     test('refuses an amount it cannot read', () {
-      expect(refuseBuyAmount(environment: 'production', side: 'buy', amount: '1e3'), isNotNull);
-      expect(refuseBuyAmount(environment: 'production', side: 'buy', amount: '1.0000001'), isNotNull);
-      expect(refuseBuyAmount(environment: 'production', side: 'buy', amount: ''), isNotNull);
+      expect(refuseBuyAmount(environment: 'production', side: 'buy', amount: '1e3', chainId: base), isNotNull);
+      expect(refuseBuyAmount(environment: 'production', side: 'buy', amount: '1.0000001', chainId: base), isNotNull);
+      expect(refuseBuyAmount(environment: 'production', side: 'buy', amount: '', chainId: base), isNotNull);
     });
 
     test('caps nothing on test, and leaves a sale to the quote', () {
-      expect(refuseBuyAmount(environment: 'test', side: 'buy', amount: '250'), isNull);
-      expect(refuseBuyAmount(environment: 'production', side: 'sell', amount: '250'), isNull);
+      expect(refuseBuyAmount(environment: 'test', side: 'buy', amount: '250', chainId: arc), isNull);
+      expect(refuseBuyAmount(environment: 'production', side: 'sell', amount: '250', chainId: arc), isNull);
+    });
+  });
+
+  group('refuseQuote', () {
+    test("on Arc counts Circle's largest fee, not the quote's estimate", () {
+      expect(refuseQuote(environment: 'production', quote: _quote('5000000', '10000'), chainId: '5042002'), isNull);
+      expect(refuseQuote(environment: 'production', quote: _quote('5000001', '10000'), chainId: '5042002'), contains('largest fee'));
+      expect(refuseQuote(environment: 'production', quote: _quote('9990000', '10000'), chainId: '8453'), isNull);
+      expect(refuseQuote(environment: 'production', quote: _quote('9990000', '20000'), chainId: '8453'), contains('at most 10 USD'));
+      expect(refuseQuote(environment: 'test', quote: _quote('900000000', '10000'), chainId: '5042002'), isNull);
     });
   });
 

@@ -89,12 +89,22 @@ void main() {
     expect(made.last.address, '0x5050A4F4b3f9338C3472dcC01A87C76A144b3c9c');
   });
 
-  test('a company change keeps the trade: the login reads it live', () async {
+  test('a company, host or bearer change builds a new trade: its token provider keeps the values it was built with', () async {
     final TradeSession trades = session();
     await trades.current();
+    expect(trades.snapshot.companyId, isNot('11111111-1111-1111-1111-111111111111'));
     config.setCredential('companyId', '11111111-1111-1111-1111-111111111111');
     await trades.current();
-    expect(made, hasLength(1));
+    expect(made, hasLength(2));
+    expect(trades.snapshot.companyId, '11111111-1111-1111-1111-111111111111');
+    config.setCredential('baasApiUrl', 'https://api.example.invalid');
+    await trades.current();
+    config.setCredential('bearer', 'fake-bearer');
+    await trades.current();
+    expect(made, hasLength(4));
+    // The same values build nothing again.
+    await trades.current();
+    expect(made, hasLength(4));
   });
 
   test('names the missing or wrong field instead of building', () async {

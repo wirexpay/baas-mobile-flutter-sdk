@@ -77,6 +77,32 @@ void main() {
     expect(requests, hasLength(2));
   });
 
+  test('keeps a token per login scope: another company evicts nothing', () async {
+    final KeyLogin login = KeyLogin(
+        client: answering(200, <String, Object?>{'access_token': 'fake-token', 'expires_at': 1700003600}),
+        clock: () => now);
+    final LoginSnapshot first = LoginSnapshot.of(config);
+    await login.accessTokenFor(first);
+    config.setCredential('companyId', '22222222-2222-2222-2222-222222222222');
+    await login.accessTokenFor(LoginSnapshot.of(config));
+    expect(requests, hasLength(2));
+    // A surface of the first config that still runs finds its token.
+    await login.accessTokenFor(first);
+    expect(requests, hasLength(2));
+  });
+
+  test('a bound provider keeps the bearer of its snapshot', () async {
+    config.setCredential('bearer', 'fake-bearer-a');
+    final BoundTokenProvider bound = BoundTokenProvider(KeyLogin(client: answering(500, <String, Object?>{})), LoginSnapshot.of(config));
+    config.setCredential('bearer', 'fake-bearer-b');
+    expect(await bound.accessToken(), 'fake-bearer-a');
+    expect(requests, isEmpty);
+    expect(bearerFingerprint('fake-bearer-a'), hasLength(16));
+    expect(bearerFingerprint('fake-bearer-a'), isNot(contains('fake')));
+    expect(bearerFingerprint('fake-bearer-a'), isNot(bearerFingerprint('fake-bearer-b')));
+    expect(bearerFingerprint(''), '');
+  });
+
   test('a pasted bearer wins, and nothing is sent', () async {
     config.setCredential('bearer', 'pasted-bearer');
     final KeyLogin login = KeyLogin(client: answering(500, <String, Object?>{}), clock: () => now);

@@ -10,7 +10,7 @@ import 'package:http/http.dart' as http;
 import 'package:wirex_mobile_sdk/wirex_mobile_sdk.dart';
 
 import 'diag_log.dart';
-import 'key_login.dart' show KeyLoginException;
+import 'key_login.dart' show KeyLoginException, LoginSnapshot;
 import 'live_config.dart';
 import 'market_data.dart';
 import 'open_orders_refresh.dart';
@@ -76,9 +76,11 @@ class _TradeScreenState extends State<TradeScreen> {
   /// the terms the SDK carries the order on with.
   List<WirexTradeQuote> _madeQuotes = const <WirexTradeQuote>[];
 
-  /// The trade the running call holds. The open orders read through it while the call runs: asking the session
-  /// then could rebuild the trade under the call.
+  /// The trade the running call holds, and the [_epoch] it was taken at. The open orders read through it while the
+  /// call runs: asking the session then could rebuild the trade under the call. After a Config change they do not:
+  /// it is the old Config's trade, and its orders would show under the new Config.
   WirexTrade? _inUse;
+  int _inUseEpoch = 0;
 
   /// Execute or Resume runs: the list reads on its timer even before it shows the order.
   bool _trading = false;
@@ -174,6 +176,7 @@ class _TradeScreenState extends State<TradeScreen> {
       // A change while the trade was built: the call would run for another identity.
       if (!live()) throw const TradeUnavailable('the Config changed: tap again');
       _inUse = trade;
+      _inUseEpoch = at;
       // The login's own reason first: through the SDK it would read only as token_unavailable.
       await _session.login.accessToken();
       outcome = await call(trade, live);
@@ -242,15 +245,15 @@ class _TradeScreenState extends State<TradeScreen> {
         return null;
       });
 
-  /// The Trade screen's host and bearer: the BaaS API URL field of the Config screen.
+  /// The host and bearer of the trade in use: the BaaS API URL and the bearer of the Config it was built from.
   Future<MarketRequest> _marketRequest() async {
-    final LiveConfig config = LiveConfig.instance;
-    final String typed = config.credential('baasApiUrl').trim().replaceAll(RegExp(r'/+$'), '');
+    final LoginSnapshot snapshot = _session.snapshot;
+    final String typed = snapshot.baasApiUrl.trim().replaceAll(RegExp(r'/+$'), '');
     if (typed.isEmpty) throw const KeyLoginException('set the BaaS API URL on the Config screen');
     return MarketRequest(
       baseUrl: typed,
-      bearer: await _session.login.accessToken(),
-      chainId: TradeIdentity.from(config.credential).chainId,
+      bearer: await _session.login.accessTokenFor(snapshot),
+      chainId: _session.chainId,
     );
   }
 
@@ -317,7 +320,8 @@ class _TradeScreenState extends State<TradeScreen> {
     final String amount = typedAmount(typed);
     if (amount != typed) DiagLog.instance.app('Trade: amount "$typed" read as $amount');
     // SECURITY: cap point 1, the typed buy amount, before anything is asked for.
-    final String? refusal = refuseBuyAmount(environment: _environment, side: _side.wire, amount: amount);
+    final String? refusal = refuseBuyAmount(
+        environment: _environment, side: _side.wire, amount: amount, chainId: TradeIdentity.from(LiveConfig.instance.credential).chainId);
     String? problem = refusal;
     if (problem == null && symbol.isEmpty) problem = 'set a symbol';
     if (problem == null && amount.isEmpty) problem = 'set an amount';
@@ -344,9 +348,9 @@ class _TradeScreenState extends State<TradeScreen> {
           'out ${quote.estimatedAmountOut} min ${quote.minimumAmountOut}/${quote.tokenOutDecimals} fee ${quote.feeAmount} '
           'transfer ${quote.transferFee ?? '-'} ${quote.executionMethod} until ${quote.validUntil}');
       if (!live()) return null;
-      // SECURITY: cap point 2, the quote's worth in the environment its trade was built for; a refused quote leaves
-      // Execute disabled.
-      final String? capped = refuseWorth(environment: _session.environment, cents: quoteWorthCents(quote));
+      // SECURITY: cap point 2, the most the quote can spend in the environment and on the chain its trade was built
+      // for, Circle's largest fee reserved on Arc; a refused quote leaves Execute disabled.
+      final String? capped = refuseQuote(environment: _session.environment, quote: quote, chainId: _session.chainId);
       _update(() {
         _quote = quote;
         _quoteRefusal = capped;
@@ -361,8 +365,8 @@ class _TradeScreenState extends State<TradeScreen> {
     final WirexTradeQuote? quote = _quote;
     if (quote == null) return;
     if (_refuseReadOnly('Trade')) return;
-    // SECURITY: cap point 3, the same check again at Execute.
-    final String? capped = refuseWorth(environment: _environment, cents: quoteWorthCents(quote));
+    // SECURITY: cap point 3, the same check again at Execute, for the trade the quote was made on.
+    final String? capped = refuseQuote(environment: _session.environment, quote: quote, chainId: _session.chainId);
     if (capped != null) {
       DiagLog.instance.app('Trade: execute refused by the cap');
       _update(() => _status['Trade'] = capped);
@@ -392,8 +396,11 @@ class _TradeScreenState extends State<TradeScreen> {
     String? line;
     bool failed = false;
     try {
-      // While a call runs, its own trade; null while it is still getting one: the next step or tick reads.
-      final WirexTrade? trade = _busy ? _inUse : await _session.current();
+      // While a call runs, its own trade; null while it is still getting one: the next step or tick reads. A call
+      // that started before a Config change holds the old Config's trade: the list does not read through it.
+      final bool oldConfig = _busy && _inUse != null && _inUseEpoch != at;
+      if (oldConfig && manual) line = 'a call for the previous Config runs: tap again when it ends';
+      final WirexTrade? trade = _busy ? (oldConfig ? null : _inUse) : await _session.current();
       if (trade != null) {
         await _session.login.accessToken();
         final List<WirexTradeOpenOrder> open = await trade.openOrders();
@@ -434,14 +441,14 @@ class _TradeScreenState extends State<TradeScreen> {
   Future<void> _resume(WirexTradeOpenOrder order) async {
     if (_refuseReadOnly('Open orders')) return;
     final WirexTradeQuote? quote = _madeQuoteFor(order.orderId);
-    // SECURITY: cap point 4, before Resume: the quote that made the order, transfer fee included, or the order's own
-    // terms when its funding is behind it (see refuseResume).
+    // SECURITY: cap point 4, before Resume: the terms of the quote that made the order when this run holds it, with
+    // Circle's largest fee reserved while an Arc funding is ahead (see refuseResume).
     final String? capped = refuseResume(
-      environment: _environment,
+      environment: _session.environment,
       order: order,
       nextStep: order.nextStep,
       heldQuote: quote,
-      chainId: TradeIdentity.from(LiveConfig.instance.credential).chainId,
+      chainId: _session.chainId,
     );
     if (capped != null) {
       DiagLog.instance.app('Trade: resume refused by the cap');
@@ -733,6 +740,9 @@ class _TradeScreenState extends State<TradeScreen> {
         'Fee ${quote.feeAmount} (base units)'
             '${quote.transferFee == null ? '' : ' · transfer fee ${formatUnits(quote.transferFee!, 6)} USDC'}',
         'Worth ${formatCents(quoteWorthCents(quote))}',
+        // On Arc the SDK reads Circle's fee again at funding: the cap counts the largest fee it accepts.
+        if (quoteCeilingCents(quote, chainId: _session.chainId) != quoteWorthCents(quote))
+          "At most ${formatCents(quoteCeilingCents(quote, chainId: _session.chainId))}: Circle's fee is read again at funding, up to 5 USDC",
         'Valid until ${quote.validUntil} · sign by ${quote.signBy}',
       ]),
       if (_quoteRefusal != null) Text(_quoteRefusal!, style: const TextStyle(fontSize: 12, color: Colors.red)),
