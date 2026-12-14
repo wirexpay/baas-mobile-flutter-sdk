@@ -76,9 +76,11 @@ class _TradeScreenState extends State<TradeScreen> {
   /// the terms the SDK carries the order on with.
   List<WirexTradeQuote> _madeQuotes = const <WirexTradeQuote>[];
 
-  /// The trade the running call holds. The open orders read through it while the call runs: asking the session
-  /// then could rebuild the trade under the call.
+  /// The trade the running call holds, and the [_epoch] it was taken at. The open orders read through it while the
+  /// call runs: asking the session then could rebuild the trade under the call. After a Config change they do not:
+  /// it is the old Config's trade, and its orders would show under the new Config.
   WirexTrade? _inUse;
+  int _inUseEpoch = 0;
 
   /// Execute or Resume runs: the list reads on its timer even before it shows the order.
   bool _trading = false;
@@ -174,6 +176,7 @@ class _TradeScreenState extends State<TradeScreen> {
       // A change while the trade was built: the call would run for another identity.
       if (!live()) throw const TradeUnavailable('the Config changed: tap again');
       _inUse = trade;
+      _inUseEpoch = at;
       // The login's own reason first: through the SDK it would read only as token_unavailable.
       await _session.login.accessToken();
       outcome = await call(trade, live);
@@ -393,8 +396,11 @@ class _TradeScreenState extends State<TradeScreen> {
     String? line;
     bool failed = false;
     try {
-      // While a call runs, its own trade; null while it is still getting one: the next step or tick reads.
-      final WirexTrade? trade = _busy ? _inUse : await _session.current();
+      // While a call runs, its own trade; null while it is still getting one: the next step or tick reads. A call
+      // that started before a Config change holds the old Config's trade: the list does not read through it.
+      final bool oldConfig = _busy && _inUse != null && _inUseEpoch != at;
+      if (oldConfig && manual) line = 'a call for the previous Config runs: tap again when it ends';
+      final WirexTrade? trade = _busy ? (oldConfig ? null : _inUse) : await _session.current();
       if (trade != null) {
         await _session.login.accessToken();
         final List<WirexTradeOpenOrder> open = await trade.openOrders();
