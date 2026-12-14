@@ -1,5 +1,6 @@
 /// The Trade screen's one `WirexTrade`, built from the config and rebuilt, the old one disposed, when
-/// the environment, the chain or the signer changes. With a pasted bearer and no key it reads only.
+/// the environment, the chain, the signer, the company, the host or the bearer changes. Its token provider keeps the
+/// Config values it was built with. With a pasted bearer and no key it reads only.
 library;
 
 import 'package:wirex_mobile_sdk/wirex_mobile_sdk.dart';
@@ -45,19 +46,26 @@ class TradeSession {
   WirexTrade? _trade;
   String _key = '';
   bool _testMode = true;
+  String _chainId = '';
+  LoginSnapshot? _snapshot;
 
   /// The environment the trade [current] answered was built for. The caps read it, not the Config, which can
   /// change while a call runs.
   String get environment => _testMode ? 'test' : 'production';
 
+  /// The chain the trade [current] answered was built for, which the caps read too.
+  String get chainId => _chainId;
+
+  /// The Config values the trade's bearer comes from. The market reads use them as well.
+  LoginSnapshot get snapshot => _snapshot ?? LoginSnapshot.of(LiveConfig.instance);
+
   /// The key a `WirexTrade` is built for: test mode, chain and the signer's address.
   static String keyFor({required bool testMode, required String chainId, required String address}) =>
       '$testMode|$chainId|$address';
 
-  /// What a screen's shown results belong to: the engine's key, and the company and host its login names. A screen
-  /// clears what it shows, and drops what a running call answers, when this changes.
-  static String resultsScopeOf(LiveConfig config) =>
-      '${scopeOf(config)}|${config.credential('companyId')}|${config.credential('baasApiUrl')}';
+  /// What a screen's shown results belong to: the engine's key, and the company, the host and the bearer its token
+  /// provider keeps. A screen clears what it shows, and drops what a running call answers, when this changes.
+  static String resultsScopeOf(LiveConfig config) => '${scopeOf(config)}|${LoginSnapshot.of(config).binding}';
 
   /// The key [current] would build for, or `''` when the Config names no signer or chain. Builds nothing.
   static String scopeOf(LiveConfig config) {
@@ -101,8 +109,9 @@ class TradeSession {
     final LiveConfig config = LiveConfig.instance;
     final (:WirexTradeSigner signer, :TradeIdentity identity) = identityOrThrow(config);
     final String chainId = identity.chainId;
-    final String key = keyFor(
-        testMode: config.isTestMode, chainId: chainId, address: '${signer.address}|${identity.readOnly ? 'read-only' : 'key'}');
+    final LoginSnapshot snapshot = LoginSnapshot.of(config);
+    final String key = '${keyFor(testMode: config.isTestMode, chainId: chainId, address: '${signer.address}|${identity.readOnly ? 'read-only' : 'key'}')}'
+        '|${snapshot.binding}';
     final WirexTrade? existing = _trade;
     if (existing != null && key == _key) return existing;
     _trade = null;
@@ -111,12 +120,14 @@ class TradeSession {
     final WirexTrade trade = await _create(
       testMode: config.isTestMode,
       chainId: chainId,
-      tokenProvider: login,
+      tokenProvider: BoundTokenProvider(login, snapshot),
       signer: signer,
     );
     _trade = trade;
     _key = key;
     _testMode = config.isTestMode;
+    _chainId = chainId;
+    _snapshot = snapshot;
     DiagLog.instance.sdk('trade created (testMode=${config.isTestMode}, chainId ${chainId.length} chars)');
     return trade;
   }

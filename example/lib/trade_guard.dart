@@ -10,13 +10,31 @@ const int productionCapUsd = 10;
 const String _overCap = 'refused: on production the example trades at most $productionCapUsd USD';
 const String _unreadable = 'refused: on production the example trades only a worth it can read';
 
-/// A buy's typed USD amount over the cap on `production`; null when it may be quoted.
-String? refuseBuyAmount({required String environment, required String side, required String amount}) {
+const String _overCapWithFee = "$_overCap, counting Circle's largest fee of 5 USDC on Arc";
+
+/// The largest fee the SDK lets an Arc buy's funding pay: it refuses a burn whose Circle fee is over 5 USDC. The SDK
+/// reads that fee again when it funds the buy, so the quote's `transferFee` is an estimate and bounds nothing.
+final BigInt maxFundingFeeUnits = BigInt.from(5000000);
+final BigInt _feeReserveCents = BigInt.from(500);
+
+/// Base, where a buy's funding is a plain transfer with no fee.
+const int _baseChainId = 8453;
+
+/// The SDK reads the chain as a number, so `08453` is Base to it: the cap reads it the same way. A chain that is not
+/// a number counts as Arc, which reserves the fee.
+bool onArc(String chainId) => int.tryParse(chainId.trim()) != _baseChainId;
+
+/// A buy's typed USD amount over the cap on `production`, with Circle's largest fee reserved on Arc; null when it may
+/// be quoted.
+String? refuseBuyAmount({required String environment, required String side, required String amount, required String chainId}) {
   if (environment != 'production' || side != 'buy') return null;
   final BigInt? micros = parseUnits(amount.trim(), 6);
   if (micros == null) return 'amount is not a USD amount with at most 6 decimals';
   // SECURITY: the first cap point, before any quote is asked for.
-  return micros > BigInt.from(productionCapUsd * 1000000) ? _overCap : null;
+  final bool reserved = onArc(chainId);
+  final BigInt most = micros + (reserved ? maxFundingFeeUnits : BigInt.zero);
+  if (most <= BigInt.from(productionCapUsd * 1000000)) return null;
+  return reserved ? _overCapWithFee : _overCap;
 }
 
 /// A trade's worth in US cents, rounded up: a buy's USDC in (plus [transferFee]), a sale's USDC out.
@@ -47,7 +65,7 @@ String? refuseWorth({required String environment, required BigInt? cents}) {
   return cents > BigInt.from(productionCapUsd * 100) ? _overCap : null;
 }
 
-/// The steps of an open buy before its funding: the funding still takes `amountIn` and, on Arc, the transfer fee.
+/// The steps of an open buy before its funding: the funding still takes `amountIn` and, on Arc, Circle's fee.
 const Set<WirexTradeStep> _beforeFunding = <WirexTradeStep>{
   WirexTradeStep.store,
   WirexTradeStep.submit,
@@ -55,15 +73,58 @@ const Set<WirexTradeStep> _beforeFunding = <WirexTradeStep>{
   WirexTradeStep.fundExecute,
 };
 
-/// Base, where a buy's funding is a plain transfer with no fee.
-const String _baseChainId = '8453';
+/// The most a trade can spend, in US cents: a sale's estimate; a buy's amount, plus, while its funding on Arc is still
+/// ahead, the largest fee the SDK accepts instead of the quote's estimate. Null when unreadable.
+BigInt? ceilingCents({
+  required WirexTradeSide side,
+  required String amountIn,
+  required int tokenInDecimals,
+  required String estimatedAmountOut,
+  required int tokenOutDecimals,
+  String? transferFee,
+  required String chainId,
+  required bool fundingAhead,
+}) {
+  final bool reserved = side == WirexTradeSide.buy && fundingAhead && onArc(chainId);
+  final BigInt? cents = worthCents(
+    side: side,
+    amountIn: amountIn,
+    tokenInDecimals: tokenInDecimals,
+    estimatedAmountOut: estimatedAmountOut,
+    tokenOutDecimals: tokenOutDecimals,
+    transferFee: reserved ? null : transferFee,
+  );
+  return cents == null ? null : (reserved ? cents + _feeReserveCents : cents);
+}
 
-const String _feeUnknown =
-    "$_overCap, and this order's transfer fee is not known: resume it with the quote that made it, in the same run";
+/// The most a quote can spend, as the quote and Execute check it: the funding of a new order is always ahead.
+BigInt? quoteCeilingCents(WirexTradeQuote quote, {required String chainId, bool fundingAhead = true}) => ceilingCents(
+      side: quote.side,
+      amountIn: quote.amountIn,
+      tokenInDecimals: quote.tokenInDecimals,
+      estimatedAmountOut: quote.estimatedAmountOut,
+      tokenOutDecimals: quote.tokenOutDecimals,
+      transferFee: quote.transferFee,
+      chainId: chainId,
+      fundingAhead: fundingAhead,
+    );
+
+String? _refuseCeiling(String environment, BigInt? cents, {required bool reserved}) {
+  if (environment != 'production') return null;
+  // SECURITY: an unreadable worth is never let through.
+  if (cents == null) return _unreadable;
+  if (cents <= BigInt.from(productionCapUsd * 100)) return null;
+  return reserved ? _overCapWithFee : _overCap;
+}
+
+/// At the quote and again at Execute: the most the quote can spend, Circle's largest fee reserved on Arc.
+String? refuseQuote({required String environment, required WirexTradeQuote quote, required String chainId}) =>
+    _refuseCeiling(environment, quoteCeilingCents(quote, chainId: chainId),
+        reserved: quote.side == WirexTradeSide.buy && onArc(chainId));
 
 /// Before Resume. An open order carries no transfer fee, so the quote that made the order, when this run holds it,
-/// is checked instead, fee included. Without that quote, a production buy whose funding is still ahead on Arc is
-/// refused: the CCTP fee the funding adds cannot be read from the order.
+/// gives the terms. A buy whose funding is still ahead on Arc reserves Circle's largest fee either way; one past its
+/// funding paid the fee already.
 String? refuseResume({
   required String environment,
   required WirexTradeOrder order,
@@ -71,14 +132,19 @@ String? refuseResume({
   required WirexTradeQuote? heldQuote,
   required String chainId,
 }) {
-  if (environment != 'production') return null;
-  if (heldQuote != null && heldQuote.orderId == order.orderId) {
-    return refuseWorth(environment: environment, cents: quoteWorthCents(heldQuote));
-  }
-  final String? refusal = refuseWorth(environment: environment, cents: orderWorthCents(order));
-  if (refusal != null) return refusal;
   final bool fundingAhead = order.side == WirexTradeSide.buy && nextStep != null && _beforeFunding.contains(nextStep);
-  return fundingAhead && chainId.trim() != _baseChainId ? _feeUnknown : null;
+  final BigInt? cents = heldQuote != null && heldQuote.orderId == order.orderId
+      ? quoteCeilingCents(heldQuote, chainId: chainId, fundingAhead: fundingAhead)
+      : ceilingCents(
+          side: order.side,
+          amountIn: order.amountIn,
+          tokenInDecimals: order.tokenInDecimals,
+          estimatedAmountOut: order.estimatedAmountOut,
+          tokenOutDecimals: order.tokenOutDecimals,
+          chainId: chainId,
+          fundingAhead: fundingAhead,
+        );
+  return _refuseCeiling(environment, cents, reserved: fundingAhead && onArc(chainId));
 }
 
 /// The quote's worth, as the quote and Execute check it.

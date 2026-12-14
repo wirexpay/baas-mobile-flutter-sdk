@@ -45,8 +45,10 @@ class CryptoSession {
     final LiveConfig config = LiveConfig.instance;
     final (:WirexTradeSigner signer, :TradeIdentity identity) = TradeSession.identityOrThrow(config);
     final String chainId = identity.chainId;
-    final String key = TradeSession.keyFor(
-        testMode: config.isTestMode, chainId: chainId, address: '${signer.address}|${identity.readOnly ? 'read-only' : 'key'}');
+    final LoginSnapshot snapshot = LoginSnapshot.of(config);
+    // The company, the host and the bearer the token provider keeps are part of the key, as for the trade.
+    final String key = '${TradeSession.keyFor(testMode: config.isTestMode, chainId: chainId, address: '${signer.address}|${identity.readOnly ? 'read-only' : 'key'}')}'
+        '|${snapshot.binding}';
     final WirexCrypto? existing = _crypto;
     if (existing != null && key == _key) return existing;
     _crypto = null;
@@ -55,7 +57,7 @@ class CryptoSession {
     final WirexCrypto crypto = await _create(
       testMode: config.isTestMode,
       chainId: chainId,
-      tokenProvider: login,
+      tokenProvider: BoundTokenProvider(login, snapshot),
       signer: signer,
     );
     _crypto = crypto;
